@@ -5,6 +5,14 @@
 
 #include "common_vs_fxc.h"
 
+#if defined( SOURCE_VULKAN )
+#define UNLIT_LOCATION( n ) [[vk::location(n)]]
+#define UNLIT_POSITION SV_Position
+#else
+#define UNLIT_LOCATION( n )
+#define UNLIT_POSITION POSITION
+#endif
+
 static const int g_FogType			= DOWATERFOG;
 static const bool g_bSkinning		= SKINNING ? true : false;
 
@@ -15,34 +23,38 @@ const float4 g_vVertexColor				: register( SHADER_SPECIFIC_CONST_6 );
 
 struct VS_INPUT
 {
-	float4 vPos			: POSITION;
-	float4 vBoneWeights	: BLENDWEIGHT;
-	float4 vBoneIndices	: BLENDINDICES;
-	float4 vNormal		: NORMAL;
+	UNLIT_LOCATION( 0 ) float4 vPos : POSITION;
+	UNLIT_LOCATION( 3 ) float4 vBoneWeights : BLENDWEIGHT;
+	UNLIT_LOCATION( 4 ) float4 vBoneIndices : BLENDINDICES;
+	UNLIT_LOCATION( 5 ) float4 vNormal : NORMAL;
 
 #if VERTEXCOLOR
-	float4 vColor		: COLOR0;
+	UNLIT_LOCATION( 1 ) float4 vColor : COLOR0;
 #endif	
 
-	float4 vTexCoord0	: TEXCOORD0;
+	UNLIT_LOCATION( 2 ) float4 vTexCoord0 : TEXCOORD0;
 };
 
 struct VS_OUTPUT
 {
-	float4 vProjPos		: POSITION;
-	float2 vTexCoord0	: TEXCOORD0;
-	float2 vTexCoord1	: TEXCOORD1;
-	float2 vTexCoord2	: TEXCOORD2;
-	float2 vTexCoord3	: TEXCOORD3;
-
-	float4 vColor		: COLOR0;
-	float4 fogFactorW	: COLOR1;
-
-#if !defined( _X360 )    
-	float  fog		: FOG;
+	float4 vProjPos		: UNLIT_POSITION;
+	UNLIT_LOCATION( 1 ) float2 vTexCoord0 : TEXCOORD0;
+#if !defined( SOURCE_VULKAN_UNLIT_BASE )
+	UNLIT_LOCATION( 2 ) float2 vTexCoord1 : TEXCOORD1;
+	UNLIT_LOCATION( 3 ) float2 vTexCoord2 : TEXCOORD2;
+	UNLIT_LOCATION( 4 ) float2 vTexCoord3 : TEXCOORD3;
 #endif
 
-	float4 worldPos_projPosZ : TEXCOORD7;		// Necessary for pixel fog
+	UNLIT_LOCATION( 0 ) float4 vColor : COLOR0;
+#if !defined( SOURCE_VULKAN_UNLIT_BASE )
+	UNLIT_LOCATION( 5 ) float4 fogFactorW : COLOR1;
+
+#if !defined( _X360 )    
+	UNLIT_LOCATION( 6 ) float fog : FOG;
+#endif
+
+	UNLIT_LOCATION( 7 ) float4 worldPos_projPosZ : TEXCOORD7;		// Necessary for pixel fog
+#endif
 };
 
 
@@ -60,6 +72,7 @@ VS_OUTPUT main( const VS_INPUT v )
 
 	float4 vProjPos = mul( float4( worldPos, 1 ), cViewProj );
 	o.vProjPos = vProjPos;
+#if !defined( SOURCE_VULKAN_UNLIT_BASE )
 	vProjPos = dot( float4( worldPos, 1 ), cViewProjZ );
 	o.worldPos_projPosZ = float4( worldPos.xyz, vProjPos.z );
 
@@ -70,12 +83,15 @@ VS_OUTPUT main( const VS_INPUT v )
 #if !defined( _X360 )
 	o.fog = o.fogFactorW;
 #endif
+#endif
 
 	//------------------------------------------------------------------------------
 	// Texture coord transforms
 	//------------------------------------------------------------------------------
 	o.vTexCoord0 = mul( v.vTexCoord0, (float2x4)cBaseTextureTransform );
+#if !defined( SOURCE_VULKAN_UNLIT_BASE )
 	o.vTexCoord3 = mul( v.vTexCoord0, (float2x4)cDetailTextureTransform );
+#endif
 
 	o.vColor = cModulationColor;
 	

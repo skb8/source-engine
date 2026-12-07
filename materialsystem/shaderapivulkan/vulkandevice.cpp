@@ -64,7 +64,8 @@ VkSemaphore CreateBinarySemaphore(VkDevice device)
 	return semaphore;
 }
 
-void TransitionImage(VkCommandBuffer commands, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
+void TransitionImage(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspects,
+	VkImageLayout oldLayout, VkImageLayout newLayout,
 	VkPipelineStageFlags2 sourceStage, VkAccessFlags2 sourceAccess,
 	VkPipelineStageFlags2 targetStage, VkAccessFlags2 targetAccess)
 {
@@ -78,7 +79,7 @@ void TransitionImage(VkCommandBuffer commands, VkImage image, VkImageLayout oldL
 	imageBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	imageBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	imageBarrier.image = image;
-	imageBarrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+	imageBarrier.subresourceRange = {aspects, 0, 1, 0, 1};
 	VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
 	dependency.imageMemoryBarrierCount = 1;
 	dependency.pImageMemoryBarriers = &imageBarrier;
@@ -249,6 +250,18 @@ void VulkanDevice::CreateSurface(SDL_Window *window)
 	Check(createHeadlessSurface(instance_, &info, nullptr, &surface_), "vkCreateHeadlessSurfaceEXT");
 }
 
+VkFormat VulkanDevice::ChooseDepthStencilFormat(VkPhysicalDevice physicalDevice) const
+{
+	for (VkFormat format : {VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT})
+	{
+		VkFormatProperties properties;
+		vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &properties);
+		if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
+			return format;
+	}
+	return VK_FORMAT_UNDEFINED;
+}
+
 void VulkanDevice::SelectPhysicalDevice()
 {
 	const auto devices = Enumerate<VkPhysicalDevice>(
@@ -314,8 +327,14 @@ void VulkanDevice::SelectPhysicalDevice()
 		if (formatCount == 0 || !(caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
 			continue;
 
+		const VkFormat depthStencilFormat = ChooseDepthStencilFormat(candidate);
+		if (depthStencilFormat == VK_FORMAT_UNDEFINED)
+			continue;
+
 		bestRank = rank;
 		physicalDevice_ = candidate;
+		depthStencilFormat_ = depthStencilFormat;
+		supportsBCTextures_ = features.features.textureCompressionBC;
 		presentFences_ = false;
 		if (surfaceMaintenance_ && HasExtension(extensions, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
 		{
@@ -330,7 +349,7 @@ void VulkanDevice::SelectPhysicalDevice()
 	}
 
 	if (!physicalDevice_)
-		throw std::runtime_error("No Vulkan 1.3 device supports dynamic rendering, synchronization2, timeline semaphores and presentation");
+		throw std::runtime_error("No Vulkan 1.3 device supports dynamic rendering, synchronization2, timeline semaphores presentation and a depth/stencil attachment");
 }
 
 void VulkanDevice::CreateDevice()
@@ -358,8 +377,12 @@ void VulkanDevice::CreateDevice()
 	if (presentFences_)
 		features13.pNext = &maintenance;
 
+	VkPhysicalDeviceFeatures enabledFeatures{};
+	enabledFeatures.textureCompressionBC = supportsBCTextures_;
+
 	const char *extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME};
 	VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features12};
+	info.pEnabledFeatures = &enabledFeatures;
 	info.queueCreateInfoCount = graphicsFamily_ == presentFamily_ ? 1 : 2;
 	info.pQueueCreateInfos = queues;
 	info.enabledExtensionCount = presentFences_ ? 2 : 1;
@@ -503,11 +526,38 @@ bool VulkanDevice::UpdateSwapchain(VkExtent2D drawableExtent)
 		}
 	}
 
+	for (FrameSlot &slot : slots_)
+		CreateDepthStencil(slot.depthStencil, extent);
+
 	drawableExtent_ = drawableExtent;
 	colorFormat_ = format.format;
 	extent_ = extent;
 	swapchainDirty_ = false;
 	return true;
+}
+
+void VulkanDevice::CreateDepthStencil(DepthStencil &attachment, VkExtent2D extent)
+{
+	VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+	image.imageType = VK_IMAGE_TYPE_2D;
+	image.format = depthStencilFormat_;
+	image.extent = {extent.width, extent.height, 1};
+	image.mipLevels = 1;
+	image.arrayLayers = 1;
+	image.samples = VK_SAMPLE_COUNT_1_BIT;
+	image.tiling = VK_IMAGE_TILING_OPTIMAL;
+	image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+	VmaAllocationCreateInfo memory{};
+	memory.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+	Check(vmaCreateImage(allocator_, &image, &memory, &attachment.image, &attachment.allocation, nullptr),
+		"vmaCreateImage (depth/stencil)");
+
+	VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+	view.image = attachment.image;
+	view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	view.format = depthStencilFormat_;
+	view.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
+	Check(vkCreateImageView(device_, &view, nullptr, &attachment.view), "vkCreateImageView (depth/stencil)");
 }
 
 VkResult VulkanDevice::WaitForPresentation() const
@@ -525,6 +575,13 @@ VkResult VulkanDevice::WaitForPresentation() const
 
 void VulkanDevice::DestroySwapchainImages()
 {
+	for (FrameSlot &slot : slots_)
+	{
+		vkDestroyImageView(device_, slot.depthStencil.view, nullptr);
+		if (slot.depthStencil.image)
+			vmaDestroyImage(allocator_, slot.depthStencil.image, slot.depthStencil.allocation);
+		slot.depthStencil = {};
+	}
 	for (const SwapchainImage &image : images_)
 	{
 		vkDestroyFence(device_, image.presentFence, nullptr);
@@ -581,23 +638,40 @@ bool VulkanDevice::BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue
 		image.presentPending = false;
 	}
 	// Each frame clears the attachment, so previous contents can be discarded.
-	TransitionImage(slot.commands, image.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+	TransitionImage(slot.commands, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_NONE,
 		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+	constexpr VkPipelineStageFlags2 depthTests =
+		VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+	TransitionImage(slot.commands, slot.depthStencil.image, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+		VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+		depthTests, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depthTests,
+		VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+
 	VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 	color.imageView = image.view;
 	color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 	color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 	color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 	color.clearValue.color = clear;
+	VkRenderingAttachmentInfo depthStencil{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+	depthStencil.imageView = slot.depthStencil.view;
+	depthStencil.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+	depthStencil.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+	depthStencil.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+	depthStencil.clearValue.depthStencil = {1.0f, 0};
+
 	VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
 	rendering.renderArea.extent = extent_;
 	rendering.layerCount = 1;
 	rendering.colorAttachmentCount = 1;
 	rendering.pColorAttachments = &color;
+	rendering.pDepthAttachment = &depthStencil;
+	rendering.pStencilAttachment = &depthStencil;
 	vkCmdBeginRendering(slot.commands, &rendering);
 
-	frame = {slot.commands, extent_, colorFormat_};
+	frame = {slot.commands, extent_, colorFormat_, depthStencilFormat_};
 	frameOpen_ = true;
 	return true;
 }
@@ -610,7 +684,8 @@ void VulkanDevice::Present()
 	SwapchainImage &image = images_[imageIndex_];
 
 	vkCmdEndRendering(slot.commands);
-	TransitionImage(slot.commands, image.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+	TransitionImage(slot.commands, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
 		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE);
 	Check(vkEndCommandBuffer(slot.commands), "vkEndCommandBuffer");

@@ -29,27 +29,48 @@ int main() { return 0; }
 
 
 class dxc_spirv(Task.Task):
-	run_str = '${DXC} -spirv -fspv-target-env=vulkan1.3 -T ${DXC_PROFILE} -E ${DXC_ENTRY} -Fo ${TGT} ${SRC}'
+	run_str = '${DXC} -spirv -fspv-target-env=vulkan1.3 -T ${DXC_PROFILE} -E ${DXC_ENTRY} ${DXC_DEFINES} -Fo ${TGT} ${SRC}'
 	color = 'BLUE'
 
 
 @TaskGen.feature('vulkan_smoke_shaders')
 @TaskGen.before_method('process_source')
 def compile_smoke_shaders(self):
-	source = self.path.find_resource('triangle.hlsl')
-	for stage, profile, entry in [('vs', 'vs_6_0', 'VSMain'), ('ps', 'ps_6_0', 'PSMain')]:
-		output = self.path.find_or_declare('triangle_%s.spv' % stage)
+	shader_dir = self.path.parent.find_dir('stdshaders')
+	shared_headers = ['common_fxc.h', 'common_pragmas.h', 'common_hlsl_cpp_consts.h']
+	vertex_defines = [
+		'-DSOURCE_VULKAN=1', '-DSOURCE_VULKAN_UNLIT_BASE=1', '-DSHADER_MODEL_VS_2_0=1',
+		'-DCOMPRESSED_VERTS=0', '-DSKINNING=0', '-DDOWATERFOG=0', '-fvk-bind-globals', '2', '0',
+	]
+	shaders = [
+		('unlitgeneric_vs20.0.0', 'vs_6_0', 'unlitgeneric_vs20.fxc', 'common_vs_fxc.h',
+			vertex_defines + ['-DVERTEXCOLOR=0']),
+		('unlitgeneric_vs20.8.0', 'vs_6_0', 'unlitgeneric_vs20.fxc', 'common_vs_fxc.h',
+			vertex_defines + ['-DVERTEXCOLOR=1']),
+		('unlitgeneric_ps20b.0.0', 'ps_6_0', 'unlitgeneric_ps2x.fxc', 'common_ps_fxc.h',
+			['-DSOURCE_VULKAN=1', '-DSHADER_MODEL_PS_2_B=1', '-DCONVERT_TO_SRGB=0']),
+	]
+	for name, profile, filename, stage_header, flags in shaders:
+		source = shader_dir.find_resource(filename)
+		output = self.path.find_or_declare(name + '.spv')
 		task = self.create_task('dxc_spirv', source, output)
 		task.env = self.env.derive()
 		task.env.DXC_PROFILE = profile
-		task.env.DXC_ENTRY = entry
+		task.env.DXC_ENTRY = 'main'
+		task.env.DXC_DEFINES = flags
+		task.dep_nodes = [shader_dir.find_resource(header) for header in shared_headers + [stage_header]]
 
 
 def build(bld):
+	engine_includes = ['../../public', '../../public/tier0', '../../public/tier1']
 	bld.stlib(
-		source=['vulkandevice.cpp', 'vma.cpp'],
+		source=[
+			'vulkandevice.cpp', 'vulkanshadow.cpp', 'vulkanvertex.cpp',
+			'vulkantexture.cpp', 'vulkanupload.cpp', 'vma.cpp',
+		],
 		target='shaderapivulkan_core',
 		use='VULKAN VMA SDL2',
+		includes=engine_includes,
 		cxxflags=['-std=c++17'],
 		install_path=None,
 	)
@@ -57,7 +78,9 @@ def build(bld):
 		source='vulkan_smoke.cpp',
 		target='vulkan_smoke',
 		features='cxx cxxprogram vulkan_smoke_shaders',
-		use='shaderapivulkan_core VULKAN VMA SDL2',
+		use='shaderapivulkan_core VULKAN VMA SDL2 vtf bitmap mathlib tier2 tier1 tier0',
+		includes=engine_includes,
+		rpath=['$ORIGIN/../../tier0'],
 		cxxflags=['-std=c++17'],
 		install_path=None,
 	)

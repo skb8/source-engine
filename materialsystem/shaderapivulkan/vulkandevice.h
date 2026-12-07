@@ -22,6 +22,7 @@ public:
 		VkCommandBuffer commands;
 		VkExtent2D extent;
 		VkFormat colorFormat;
+		VkFormat depthStencilFormat;
 	};
 
 	VulkanDevice() = default;
@@ -41,14 +42,23 @@ public:
 	uint32_t GraphicsQueueFamily() const { return graphicsFamily_; }
 	VmaAllocator Allocator() const { return allocator_; }
 	VkPipelineCache PipelineCache() const { return pipelineCache_; }
+	bool SupportsBCTextures() const { return supportsBCTextures_; }
 
 private:
+	struct DepthStencil
+	{
+		VkImage image = VK_NULL_HANDLE;
+		VmaAllocation allocation = VK_NULL_HANDLE;
+		VkImageView view = VK_NULL_HANDLE;
+	};
+
 	struct FrameSlot
 	{
 		VkCommandPool pool = VK_NULL_HANDLE;
 		VkCommandBuffer commands = VK_NULL_HANDLE;
 		VkSemaphore imageAvailable = VK_NULL_HANDLE;
 		uint64_t lastSubmission = 0;
+		DepthStencil depthStencil;
 	};
 
 	struct SwapchainImage
@@ -67,6 +77,8 @@ private:
 	void CreateFrameSlots();
 	bool UpdateSwapchain(VkExtent2D drawableExtent);
 	VkResult WaitForPresentation() const;
+	VkFormat ChooseDepthStencilFormat(VkPhysicalDevice physicalDevice) const;
+	void CreateDepthStencil(DepthStencil &attachment, VkExtent2D extent);
 	void DestroySwapchainImages();
 
 	VkInstance instance_ = VK_NULL_HANDLE;
@@ -74,6 +86,7 @@ private:
 	VkSurfaceKHR surface_ = VK_NULL_HANDLE;
 	bool surfaceMaintenance_ = false;
 	bool presentFences_ = false;
+	bool supportsBCTextures_ = false;
 	VkPhysicalDevice physicalDevice_ = VK_NULL_HANDLE;
 	VkDevice device_ = VK_NULL_HANDLE;
 	uint32_t graphicsFamily_ = 0;
@@ -93,6 +106,7 @@ private:
 	VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
 	std::vector<SwapchainImage> images_;
 	VkFormat colorFormat_ = VK_FORMAT_UNDEFINED;
+	VkFormat depthStencilFormat_ = VK_FORMAT_UNDEFINED;
 	VkExtent2D extent_ = {};
 };
 } // namespace sourcevk

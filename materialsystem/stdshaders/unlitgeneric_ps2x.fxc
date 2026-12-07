@@ -3,17 +3,33 @@
 
 #include "common_ps_fxc.h"
 
+#if defined( SOURCE_VULKAN )
+[[vk::binding(0, 0)]] Texture2D BaseTexture;
+[[vk::binding(1, 0)]] SamplerState TextureSampler;
+#else
 sampler TextureSampler	: register( s0 );
+#endif
 
 struct PS_INPUT
 {
+#if defined( SOURCE_VULKAN )
+	[[vk::location(0)]] float4 vColor0 : COLOR0;
+	[[vk::location(1)]] float2 vTexCoord0 : TEXCOORD0;
+#else
 	float4 vColor0		: COLOR0;
 	float2 vTexCoord0	: TEXCOORD0;
+#endif
 };
 
+#if defined( SOURCE_VULKAN )
+float4 main( PS_INPUT i ) : SV_Target0
+{
+	float4 result = i.vColor0 * BaseTexture.Sample( TextureSampler, i.vTexCoord0 );
+#else
 float4 main( PS_INPUT i ) : COLOR
 {
 	float4 result = i.vColor0 * tex2D( TextureSampler, i.vTexCoord0 );
+#endif
 	
 	return FinalOutput( result, 0, PIXEL_FOG_TYPE_NONE, TONEMAP_SCALE_NONE );
 }
