@@ -1,0 +1,100 @@
+#ifndef SOURCE_SHADERAPIVULKAN_VULKANDEVICE_H
+#define SOURCE_SHADERAPIVULKAN_VULKANDEVICE_H
+
+#include <vk_mem_alloc.h>
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <vector>
+
+struct SDL_Window;
+
+namespace sourcevk
+{
+void Check(VkResult result, const char *operation);
+
+class VulkanDevice
+{
+public:
+	struct Frame
+	{
+		VkCommandBuffer commands;
+		VkExtent2D extent;
+		VkFormat colorFormat;
+	};
+
+	VulkanDevice() = default;
+	~VulkanDevice();
+	VulkanDevice(const VulkanDevice &) = delete;
+	VulkanDevice &operator=(const VulkanDevice &) = delete;
+
+	// A null window requests VK_EXT_headless_surface. The validation counter, if supplied, must outlive the device.
+	void Initialize(SDL_Window *window, std::atomic_uint *validationErrors);
+	// A zero drawable extent suspends rendering. Every acquired frame must be presented.
+	bool BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue &clear, Frame &frame);
+	void Present();
+	void WaitIdle();
+
+	VkDevice Device() const { return device_; }
+	VkQueue GraphicsQueue() const { return graphicsQueue_; }
+	uint32_t GraphicsQueueFamily() const { return graphicsFamily_; }
+	VmaAllocator Allocator() const { return allocator_; }
+	VkPipelineCache PipelineCache() const { return pipelineCache_; }
+
+private:
+	struct FrameSlot
+	{
+		VkCommandPool pool = VK_NULL_HANDLE;
+		VkCommandBuffer commands = VK_NULL_HANDLE;
+		VkSemaphore imageAvailable = VK_NULL_HANDLE;
+		uint64_t lastSubmission = 0;
+	};
+
+	struct SwapchainImage
+	{
+		VkImage image = VK_NULL_HANDLE;
+		VkImageView view = VK_NULL_HANDLE;
+		VkSemaphore renderFinished = VK_NULL_HANDLE;
+		VkFence presentFence = VK_NULL_HANDLE;
+		bool presentPending = false;
+	};
+
+	void CreateInstance(SDL_Window *window, std::atomic_uint *validationErrors);
+	void CreateSurface(SDL_Window *window);
+	void SelectPhysicalDevice();
+	void CreateDevice();
+	void CreateFrameSlots();
+	bool UpdateSwapchain(VkExtent2D drawableExtent);
+	VkResult WaitForPresentation() const;
+	void DestroySwapchainImages();
+
+	VkInstance instance_ = VK_NULL_HANDLE;
+	VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
+	VkSurfaceKHR surface_ = VK_NULL_HANDLE;
+	bool surfaceMaintenance_ = false;
+	bool presentFences_ = false;
+	VkPhysicalDevice physicalDevice_ = VK_NULL_HANDLE;
+	VkDevice device_ = VK_NULL_HANDLE;
+	uint32_t graphicsFamily_ = 0;
+	uint32_t presentFamily_ = 0;
+	VkQueue graphicsQueue_ = VK_NULL_HANDLE;
+	VkQueue presentQueue_ = VK_NULL_HANDLE;
+	VmaAllocator allocator_ = VK_NULL_HANDLE;
+	VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
+	VkSemaphore timeline_ = VK_NULL_HANDLE;
+	uint64_t lastSubmission_ = 0;
+	std::array<FrameSlot, 2> slots_;
+	size_t slotIndex_ = 0;
+	uint32_t imageIndex_ = 0;
+	bool frameOpen_ = false;
+	bool swapchainDirty_ = true;
+	VkExtent2D drawableExtent_ = {};
+	VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
+	std::vector<SwapchainImage> images_;
+	VkFormat colorFormat_ = VK_FORMAT_UNDEFINED;
+	VkExtent2D extent_ = {};
+};
+} // namespace sourcevk
+
+#endif

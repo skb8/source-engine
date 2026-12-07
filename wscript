@@ -303,6 +303,9 @@ def options(opt):
 	grp.add_option('--use-togl', action = 'store', dest = 'GL', type = 'int', default = sys.platform != 'win32',
 		help = 'build engine with ToGL [default: %default]')
 
+	grp.add_option('--enable-vulkan', action='store_true', dest='VULKAN', default=False,
+		help='build the native Vulkan 1.3 renderer core and smoke application (Linux with SDL2)')
+
 	grp.add_option('--build-games', action = 'store', dest = 'GAMES', type = 'string', default = 'hl2',
 		help = 'build games [default: %default]')
 
@@ -458,6 +461,10 @@ def configure(conf):
 		conf.load('force_32bit')
 
 	define_platform(conf)
+
+	conf.env.VULKAN = conf.options.VULKAN
+	if conf.env.VULKAN and (conf.env.DEST_OS != 'linux' or not conf.env.SDL or conf.env.TESTS or conf.env.DEDICATED):
+		conf.fatal('--enable-vulkan requires a Linux client build with SDL2')
 
 	if conf.env.TOGLES:
 		projects['game'] += ['togles']
@@ -623,6 +630,8 @@ def configure(conf):
 		conf.add_subproject(projects['dedicated'])
 	else:
 		conf.add_subproject(projects['game'])
+		if conf.env.VULKAN:
+			conf.add_subproject('materialsystem/shaderapivulkan')
 
 def build(bld):
 	os.environ["CCACHE_DIR"] = os.path.abspath('.ccache/'+bld.env.COMPILER_CC+'/'+bld.env.DEST_OS+'/'+bld.env.DEST_CPU)
@@ -650,3 +659,5 @@ def build(bld):
 			projects['game'] += ['togl']
 
 		bld.add_subproject(projects['game'])
+		if bld.env.VULKAN:
+			bld.add_subproject('materialsystem/shaderapivulkan')

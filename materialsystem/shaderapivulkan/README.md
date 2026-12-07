@@ -1,0 +1,33 @@
+# Native Vulkan renderer
+
+This directory contains a Vulkan 1.3 device and presentation core and a Waf target that draws indexed geometry through it. The game still selects `shaderapidx9`. The smoke application opens its own SDL Vulkan window or uses a headless Vulkan surface.
+
+## Build and run
+
+Use the normal Linux client build prerequisites, Vulkan development headers and loader (1.3.239 or later), VMA 3.3, and DXC with SPIR-V support. Add the directory containing `vk_mem_alloc.h` to `VMA_INCLUDE_DIR` if it is outside the compiler's include path. Vulkan Validation Layers are required for `--validate`.
+
+```sh
+VMA_INCLUDE_DIR=/path/to/VulkanMemoryAllocator/include ./waf configure -T release --enable-vulkan
+./waf build --targets=vulkan_smoke
+./build/materialsystem/shaderapivulkan/vulkan_smoke --validate --frames 120
+```
+
+Waf precompiles both HLSL stages with DXC and keeps the SPIR-V files beside the executable. For a machine without a display, add `--headless` and use a driver that supports `VK_EXT_headless_surface`. The headless run changes the drawable size halfway through so it also exercises swapchain replacement. With `--validate`, the application enables synchronization validation and returns a failing status if the validation layer reports an error.
+
+## Engine audit
+
+| Area | Existing path | Vulkan integration |
+| --- | --- | --- |
+| Window and backend selection | `launcher/launcher.cpp` calls `SetShaderAPI`. `appframework/sdlmgr.cpp` creates an OpenGL context when `DX_TO_GL_ABSTRACTION` is set. | Select the backend before window creation and choose SDL window flags at runtime. Keep backend-specific context and presentation work outside shared window sizing and input code. |
+| Module interfaces | `CMaterialSystem::Connect` loads `IShaderDeviceMgr`, `IHardwareConfigInternal`, `IShaderAPI`, `IShaderDevice`, and `IShaderShadow` from the module factory. `CMaterialSystem::SetMode` sends the window and display parameters through `IShaderAPI`. | Implement the existing factories and device lifetime before exposing a game launch option. Keep the public interface layout consistent across targets, including entries conditional on `DX_TO_GL_ABSTRACTION`. |
+| Static and dynamic render state | `CShaderSystem` calls material code with `IShaderShadow` while building snapshots and with `IShaderDynamicAPI` while drawing. The DX9 backend applies snapshots through `CTransitionTable`. | Intern static snapshots and use them with shader variant IDs, vertex layouts and attachment formats to look up pipelines. Translate per-draw constants, texture bindings and other dynamic state at draw time. |
+| Meshes and threading | `CMatQueuedRenderContext` defers dynamic mesh uploads and draws to its hardware context and is replayed by `CMaterialSystem`. `studiorender` uses that path plus static meshes, vertex-compressed streams, and flex and color stream overrides. | Preserve queue ordering, mesh overrides, and buffer offsets at the existing render context boundary. Retire transient allocations using the graphics timeline. Start with one owner for recording and submission. Profile draw preparation before making command pools per worker or batching draws. |
+| Shader code and combos | `shaderlib` provides the material-facing API. `fxc_prep.pl` generates combo indices for C++ and the FXC build. `CShaderManager` in `vertexshaderdx8.cpp` resolves compiled variants, and `ExecuteCommandBuffer` in `shaderapidx8.cpp` interprets shader commands. | Retain shader names, combo ranges, ordering and skip rules. Introduce a separate SPIR-V variant store keyed by the same indices. Port D3D9 sampler declarations, register constants and input/output semantics in the HLSL. Preserve stage-specific register numbering when mapping constants to Vulkan descriptors. |
+| First materials | `UnlitGeneric` shares `vertexlitgeneric_dx9_helper.cpp` with `VertexLitGeneric`. `LightmappedGeneric` has a separate helper and addressable lightmap bindings. | Port the shared unlit path first, then lightmapped world geometry and vertex-lit models. Verify sRGB conversions, alpha testing, fog, lightmap modulation, and opaque and translucent ordering against the legacy backend. |
+| Assets | BSP and MDL data reaches the renderer through meshes and materials. VMT parameters are resolved before shader dispatch, and textures are decoded by the existing VTF and texture code. | Implement vertex and texture uploads at the graphics boundary so the existing loaders and material parameters remain the source of asset data. |
+
+## Frame and resource lifetime
+
+Two frame slots own primary command pools and acquire semaphores. A timeline value protects a slot until its prior graphics submission completes. Each swapchain image owns its presentation wait semaphore because a graphics timeline does not establish that WSI consumed it. When available, `VK_EXT_swapchain_maintenance1` provides presentation fences for retiring swapchain resources. Devices without the extension use the conventional idle wait on replacement and shutdown. [Khronos swapchain semaphore guidance](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html)
+
+The smoke pipeline uses dynamic rendering and a device-local VMA vertex and index buffer. Shader changes rebuild SPIR-V through Waf. The Vulkan pipeline cache is in memory. Engine interface implementations, material shaders, descriptors and GPU-driven draw submission are future work.
