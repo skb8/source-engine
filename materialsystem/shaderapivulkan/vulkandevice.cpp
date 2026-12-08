@@ -826,17 +826,27 @@ bool VulkanDevice::BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue
 		depthTests, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depthTests,
 		VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
+	frame = {slot.commands, extent_, colorFormat_, depthStencilFormat_};
+	frameTarget_ = target;
+	frameOpen_ = true;
+	BeginRendering(clear, VK_ATTACHMENT_LOAD_OP_CLEAR);
+	return true;
+}
+
+void VulkanDevice::BeginRendering(const VkClearColorValue &clear, VkAttachmentLoadOp loadOp)
+{
+	const FrameSlot &slot = slots_[slotIndex_];
 	VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-	color.imageView = offscreen ? slot.offscreenColor.view : image.view;
+	color.imageView = frameTarget_ == FrameTarget::Offscreen ? slot.offscreenColor.view : images_[imageIndex_].view;
 	color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-	color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+	color.loadOp = loadOp;
 	color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 	color.clearValue.color = clear;
 	VkRenderingAttachmentInfo depthStencil{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 	depthStencil.imageView = slot.depthStencil.view;
 	depthStencil.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-	depthStencil.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-	depthStencil.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+	depthStencil.loadOp = loadOp;
+	depthStencil.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 	depthStencil.clearValue.depthStencil = {1.0f, 0};
 
 	VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
@@ -847,17 +857,43 @@ bool VulkanDevice::BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue
 	rendering.pDepthAttachment = &depthStencil;
 	rendering.pStencilAttachment = &depthStencil;
 	vkCmdBeginRendering(slot.commands, &rendering);
+}
 
-	frame = {slot.commands, extent_, colorFormat_, depthStencilFormat_};
-	frameTarget_ = target;
-	frameOpen_ = true;
-	return true;
+VkCommandBuffer VulkanDevice::PauseRenderingForTransfer()
+{
+	if (!frameOpen_ || renderingPaused_)
+		throw std::logic_error("A Vulkan frame transfer requires active rendering");
+	const VkCommandBuffer commands = slots_[slotIndex_].commands;
+	vkCmdEndRendering(commands);
+	renderingPaused_ = true;
+	return commands;
+}
+
+void VulkanDevice::ResumeRenderingAfterTransfer()
+{
+	if (!renderingPaused_)
+		throw std::logic_error("Resuming Vulkan rendering requires a frame transfer");
+	const FrameSlot &slot = slots_[slotIndex_];
+	const VkImage colorImage = frameTarget_ == FrameTarget::Offscreen ? slot.offscreenColor.image : images_[imageIndex_].image;
+	constexpr VkPipelineStageFlags2 colorOutput = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+	constexpr VkPipelineStageFlags2 depthTests =
+		VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+	TransitionImage(slot.commands, colorImage, VK_IMAGE_ASPECT_COLOR_BIT,
+		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		colorOutput, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, colorOutput,
+		VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+	TransitionImage(slot.commands, slot.depthStencil.image, DepthStencilAspects,
+		VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+		depthTests, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depthTests,
+		VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+	BeginRendering({}, VK_ATTACHMENT_LOAD_OP_LOAD);
+	renderingPaused_ = false;
 }
 
 void VulkanDevice::Present()
 {
-	if (!frameOpen_)
-		throw std::logic_error("Present requires an acquired frame");
+	if (!frameOpen_ || renderingPaused_)
+		throw std::logic_error("Present requires an active Vulkan rendering pass");
 	FrameSlot &slot = slots_[slotIndex_];
 	SwapchainImage &image = images_[imageIndex_];
 

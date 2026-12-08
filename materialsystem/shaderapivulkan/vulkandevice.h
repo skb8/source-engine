@@ -56,6 +56,9 @@ public:
 	// A zero drawable extent suspends rendering. Every acquired frame must be presented.
 	bool BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue &clear, Frame &frame,
 		FrameTarget target = FrameTarget::BackBuffer);
+	// Record a transfer at its position in the draw stream, outside dynamic rendering.
+	VkCommandBuffer PauseRenderingForTransfer();
+	void ResumeRenderingAfterTransfer();
 	void Present();
 	void WaitIdle();
 	bool ConfigurePipelineCacheFile(const std::string &path);
@@ -119,6 +122,7 @@ private:
 	void CreateAttachment(Attachment &attachment, VkExtent2D extent, VkFormat format,
 		VkImageUsageFlags usage, VkImageAspectFlags aspects);
 	void DestroyAttachment(Attachment &attachment);
+	void BeginRendering(const VkClearColorValue &clear, VkAttachmentLoadOp loadOp);
 	void DestroySwapchain();
 
 	VkInstance instance_ = VK_NULL_HANDLE;
@@ -144,6 +148,7 @@ private:
 	size_t slotIndex_ = 0;
 	uint32_t imageIndex_ = 0;
 	bool frameOpen_ = false;
+	bool renderingPaused_ = false;
 	FrameTarget frameTarget_ = FrameTarget::BackBuffer;
 	bool backBufferTransferDst_ = false;
 	bool swapchainDirty_ = true;

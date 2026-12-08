@@ -92,6 +92,7 @@ def build(bld):
 			'vulkantexture.cpp', 'vulkanupload.cpp', 'vulkanuniforms.cpp', 'vulkangeometry.cpp',
 			'vulkanshadermodule.cpp', 'vulkanshaderdevice.cpp', 'vulkanmaterialcommands.cpp',
 			'vulkanmaterialdescriptors.cpp', 'vulkanpipelines.cpp', 'vulkanpipelinefile.cpp', 'vulkanhardwareconfig.cpp',
+			'vulkantextureregistry.cpp',
 			'vma.cpp',
 		],
 		target='shaderapivulkan',
