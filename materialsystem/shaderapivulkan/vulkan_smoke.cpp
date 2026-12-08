@@ -377,7 +377,7 @@ struct SdlVideo
 	~SdlVideo() { SDL_Quit(); }
 };
 
-void Run(bool headless, std::atomic_uint *validationErrors, unsigned frameLimit,
+void Run(bool headless, bool offscreen, std::atomic_uint *validationErrors, unsigned frameLimit,
 	const std::string &vtfPath, const std::string &cachePath)
 {
 	SdlVideo video(headless);
@@ -428,6 +428,8 @@ void Run(bool headless, std::atomic_uint *validationErrors, unsigned frameLimit,
 
 	TriangleRenderer renderer(internal.Device(), *apiDevice, *apiShadow, shaderPath.get(), vtfPath);
 
+	const auto target = offscreen ? sourcevk::VulkanDevice::FrameTarget::Offscreen
+		: sourcevk::VulkanDevice::FrameTarget::BackBuffer;
 	const VkClearColorValue clear{{0.015f, 0.025f, 0.05f, 1.0f}};
 	unsigned frames = 0;
 	while (frameLimit == 0 || frames < frameLimit)
@@ -443,7 +445,7 @@ void Run(bool headless, std::atomic_uint *validationErrors, unsigned frameLimit,
 		}
 
 		sourcevk::VulkanDevice::Frame frame;
-		if (internal.Device().BeginFrame(clear, frame))
+		if (internal.Device().BeginFrame(clear, frame, target))
 		{
 			renderer.Draw(frame);
 			apiDevice->Present();
@@ -461,7 +463,8 @@ void Run(bool headless, std::atomic_uint *validationErrors, unsigned frameLimit,
 		else
 			SDL_Delay(16);
 	}
-	std::printf("Submitted %u Vulkan frames using %zu graphics pipelines\n", frames, renderer.PipelineCount());
+	std::printf("Submitted %u Vulkan frames using %zu graphics pipelines (%s)\n", frames,
+		renderer.PipelineCount(), offscreen ? "offscreen copy" : "direct back buffer");
 }
 } // namespace
 
@@ -471,6 +474,7 @@ int main(int argc, char **argv)
 	{
 		bool validation = false;
 		bool headless = false;
+		bool offscreen = false;
 		unsigned frames = 0;
 		std::string vtfPath;
 		std::string cachePath;
@@ -480,6 +484,8 @@ int main(int argc, char **argv)
 				validation = true;
 			else if (std::strcmp(argv[i], "--headless") == 0)
 				headless = true;
+			else if (std::strcmp(argv[i], "--offscreen") == 0)
+				offscreen = true;
 			else if (std::strcmp(argv[i], "--pipeline-cache") == 0 && i + 1 < argc)
 				cachePath = argv[++i];
 			else if (std::strcmp(argv[i], "--vtf") == 0 && i + 1 < argc)
@@ -493,12 +499,13 @@ int main(int argc, char **argv)
 					throw std::runtime_error("--frames requires a positive integer");
 			}
 			else
-				throw std::runtime_error("Usage: vulkan_smoke [--validate] [--headless] [--frames N] [--vtf FILE] [--pipeline-cache FILE]");
+				throw std::runtime_error("Usage: vulkan_smoke [--validate] [--headless] [--offscreen] "
+					"[--frames N] [--vtf FILE] [--pipeline-cache FILE]");
 		}
 		if (headless && frames == 0)
 			frames = 120;
 		std::atomic_uint validationErrors{0};
-		Run(headless, validation ? &validationErrors : nullptr, frames, vtfPath, cachePath);
+		Run(headless, offscreen, validation ? &validationErrors : nullptr, frames, vtfPath, cachePath);
 		if (validationErrors.load(std::memory_order_relaxed) != 0)
 			throw std::runtime_error("Vulkan Validation Layers reported errors");
 		return 0;

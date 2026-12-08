@@ -19,7 +19,8 @@ public:
 	void Shutdown();
 
 	VulkanDevice &Native();
-	bool BeginFrame(const VkClearColorValue &clear, VulkanDevice::Frame &frame);
+	bool BeginFrame(const VkClearColorValue &clear, VulkanDevice::Frame &frame,
+		VulkanDevice::FrameTarget target = VulkanDevice::FrameTarget::BackBuffer);
 	void SetDrawCallback(VulkanMesh::DrawCallback callback) { draw_ = std::move(callback); }
 	void SetShaderUtil(IShaderUtil *util) { shaderUtil_ = util; }
 	SDL_Window *Window() const { return window_; }

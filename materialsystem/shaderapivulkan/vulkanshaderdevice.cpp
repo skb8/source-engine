@@ -149,9 +149,10 @@ VkExtent2D VulkanShaderDevice::DrawableExtent() const
 	return GetDrawableExtent(window_, headlessExtent_);
 }
 
-bool VulkanShaderDevice::BeginFrame(const VkClearColorValue &clear, VulkanDevice::Frame &frame)
+bool VulkanShaderDevice::BeginFrame(const VkClearColorValue &clear, VulkanDevice::Frame &frame,
+	VulkanDevice::FrameTarget target)
 {
-	return device_ && !presentationSuspended_ && device_->BeginFrame(DrawableExtent(), clear, frame);
+	return device_ && !presentationSuspended_ && device_->BeginFrame(DrawableExtent(), clear, frame, target);
 }
 
 void VulkanShaderDevice::Present()

@@ -21,6 +21,7 @@ void Check(VkResult result, const char *operation)
 namespace
 {
 constexpr uint32_t InvalidFamily = std::numeric_limits<uint32_t>::max();
+constexpr VkImageAspectFlags DepthStencilAspects = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
 
 template <typename T, typename Query>
 std::vector<T> Enumerate(Query query, const char *operation)
@@ -556,7 +557,7 @@ bool VulkanDevice::UpdateSwapchain(VkExtent2D drawableExtent)
 	info.imageColorSpace = format.colorSpace;
 	info.imageExtent = extent;
 	info.imageArrayLayers = 1;
-	info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+	info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT);
 	info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	if (graphicsFamily_ != presentFamily_)
 	{
@@ -633,7 +634,8 @@ bool VulkanDevice::UpdateSwapchain(VkExtent2D drawableExtent)
 		}
 
 		for (FrameSlot &slot : slots_)
-			CreateDepthStencil(slot.depthStencil, extent);
+			CreateAttachment(slot.depthStencil, extent, depthStencilFormat_,
+				VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, DepthStencilAspects);
 	}
 	catch (...)
 	{
@@ -644,32 +646,47 @@ bool VulkanDevice::UpdateSwapchain(VkExtent2D drawableExtent)
 	drawableExtent_ = drawableExtent;
 	colorFormat_ = format.format;
 	extent_ = extent;
+	backBufferTransferDst_ = (info.imageUsage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0;
 	swapchainDirty_ = false;
 	return true;
 }
 
-void VulkanDevice::CreateDepthStencil(DepthStencil &attachment, VkExtent2D extent)
+void VulkanDevice::CreateAttachment(Attachment &attachment, VkExtent2D extent, VkFormat format,
+	VkImageUsageFlags usage, VkImageAspectFlags aspects)
 {
 	VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
 	image.imageType = VK_IMAGE_TYPE_2D;
-	image.format = depthStencilFormat_;
+	image.format = format;
 	image.extent = {extent.width, extent.height, 1};
 	image.mipLevels = 1;
 	image.arrayLayers = 1;
 	image.samples = VK_SAMPLE_COUNT_1_BIT;
 	image.tiling = VK_IMAGE_TILING_OPTIMAL;
-	image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+	image.usage = usage;
 	VmaAllocationCreateInfo memory{};
 	memory.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 	Check(vmaCreateImage(allocator_, &image, &memory, &attachment.image, &attachment.allocation, nullptr),
-		"vmaCreateImage (depth/stencil)");
+		"vmaCreateImage (render attachment)");
 
 	VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
 	view.image = attachment.image;
 	view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-	view.format = depthStencilFormat_;
-	view.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
-	Check(vkCreateImageView(device_, &view, nullptr, &attachment.view), "vkCreateImageView (depth/stencil)");
+	view.format = format;
+	view.subresourceRange = {aspects, 0, 1, 0, 1};
+	const VkResult result = vkCreateImageView(device_, &view, nullptr, &attachment.view);
+	if (result != VK_SUCCESS)
+	{
+		DestroyAttachment(attachment);
+		Check(result, "vkCreateImageView (render attachment)");
+	}
+}
+
+void VulkanDevice::DestroyAttachment(Attachment &attachment)
+{
+	vkDestroyImageView(device_, attachment.view, nullptr);
+	if (attachment.image)
+		vmaDestroyImage(allocator_, attachment.image, attachment.allocation);
+	attachment = {};
 }
 
 VkResult VulkanDevice::WaitForPresentation() const
@@ -689,10 +706,9 @@ void VulkanDevice::DestroySwapchain()
 {
 	for (FrameSlot &slot : slots_)
 	{
-		vkDestroyImageView(device_, slot.depthStencil.view, nullptr);
-		if (slot.depthStencil.image)
-			vmaDestroyImage(allocator_, slot.depthStencil.image, slot.depthStencil.allocation);
-		slot.depthStencil = {};
+		DestroyAttachment(slot.depthStencil);
+		DestroyAttachment(slot.offscreenColor);
+		slot.offscreenUsed = false;
 	}
 	for (const SwapchainImage &image : images_)
 	{
@@ -705,10 +721,12 @@ void VulkanDevice::DestroySwapchain()
 	swapchain_ = VK_NULL_HANDLE;
 	extent_ = {};
 	colorFormat_ = VK_FORMAT_UNDEFINED;
+	backBufferTransferDst_ = false;
 	swapchainDirty_ = true;
 }
 
-bool VulkanDevice::BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue &clear, Frame &frame)
+bool VulkanDevice::BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue &clear, Frame &frame,
+	FrameTarget target)
 {
 	if (!device_ || frameOpen_)
 		throw std::logic_error("BeginFrame requires an initialized device with no open frame");
@@ -727,6 +745,15 @@ bool VulkanDevice::BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue
 
 	slot.resources.clear();
 	slot.uniforms->Reset();
+	const bool offscreen = target == FrameTarget::Offscreen;
+	if (offscreen)
+	{
+		if (!backBufferTransferDst_)
+			throw std::runtime_error("The Vulkan surface does not support copying to its back buffer");
+		if (!slot.offscreenColor.image)
+			CreateAttachment(slot.offscreenColor, extent_, colorFormat_,
+				VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+	}
 
 	const VkResult acquire = vkAcquireNextImageKHR(device_, swapchain_, 16'000'000, slot.imageAvailable,
 		VK_NULL_HANDLE, &imageIndex_);
@@ -757,20 +784,31 @@ bool VulkanDevice::BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue
 		Check(vkResetFences(device_, 1, &image.presentFence), "vkResetFences (present)");
 		image.presentPending = false;
 	}
-	// Each frame clears the attachment, so previous contents can be discarded.
-	TransitionImage(slot.commands, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
-		VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_NONE,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+	if (offscreen)
+	{
+		TransitionImage(slot.commands, slot.offscreenColor.image, VK_IMAGE_ASPECT_COLOR_BIT,
+			slot.offscreenUsed ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+			slot.offscreenUsed ? VK_PIPELINE_STAGE_2_COPY_BIT : VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+	}
+	else
+	{
+		// The acquire wait covers the first transition. Clearing discards the old contents.
+		TransitionImage(slot.commands, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+			VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_NONE,
+			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+	}
 	constexpr VkPipelineStageFlags2 depthTests =
 		VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-	TransitionImage(slot.commands, slot.depthStencil.image, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+	TransitionImage(slot.commands, slot.depthStencil.image, DepthStencilAspects,
 		VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
 		depthTests, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depthTests,
 		VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
 	VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-	color.imageView = image.view;
+	color.imageView = offscreen ? slot.offscreenColor.view : image.view;
 	color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 	color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 	color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -792,6 +830,7 @@ bool VulkanDevice::BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue
 	vkCmdBeginRendering(slot.commands, &rendering);
 
 	frame = {slot.commands, extent_, colorFormat_, depthStencilFormat_};
+	frameTarget_ = target;
 	frameOpen_ = true;
 	return true;
 }
@@ -804,9 +843,39 @@ void VulkanDevice::Present()
 	SwapchainImage &image = images_[imageIndex_];
 
 	vkCmdEndRendering(slot.commands);
+	VkImageLayout backBufferLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	VkPipelineStageFlags2 backBufferStage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+	VkAccessFlags2 backBufferAccess = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+	if (frameTarget_ == FrameTarget::Offscreen)
+	{
+		backBufferLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		backBufferStage = VK_PIPELINE_STAGE_2_COPY_BIT;
+		backBufferAccess = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+
+		TransitionImage(slot.commands, slot.offscreenColor.image, VK_IMAGE_ASPECT_COLOR_BIT,
+			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+			VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+		TransitionImage(slot.commands, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+			VK_IMAGE_LAYOUT_UNDEFINED, backBufferLayout, backBufferStage, VK_ACCESS_2_NONE,
+			backBufferStage, backBufferAccess);
+
+		VkImageCopy2 region{VK_STRUCTURE_TYPE_IMAGE_COPY_2};
+		region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+		region.dstSubresource = region.srcSubresource;
+		region.extent = {extent_.width, extent_.height, 1};
+		VkCopyImageInfo2 copy{VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2};
+		copy.srcImage = slot.offscreenColor.image;
+		copy.srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+		copy.dstImage = image.image;
+		copy.dstImageLayout = backBufferLayout;
+		copy.regionCount = 1;
+		copy.pRegions = &region;
+		vkCmdCopyImage2(slot.commands, &copy);
+		slot.offscreenUsed = true;
+	}
 	TransitionImage(slot.commands, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
-		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+		backBufferLayout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, backBufferStage, backBufferAccess,
 		VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE);
 	Check(vkEndCommandBuffer(slot.commands), "vkEndCommandBuffer");
 
@@ -814,7 +883,7 @@ void VulkanDevice::Present()
 	commands.commandBuffer = slot.commands;
 	VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
 	wait.semaphore = slot.imageAvailable;
-	wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+	wait.stageMask = backBufferStage;
 	// Reacquiring this image guarantees its last presentation finished waiting on this semaphore.
 	VkSemaphoreSubmitInfo signal[] = {
 		{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, nullptr, image.renderFinished, 0, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0},

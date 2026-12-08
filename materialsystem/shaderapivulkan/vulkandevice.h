@@ -38,6 +38,7 @@ public:
 		VkFormat colorFormat;
 		VkFormat depthStencilFormat;
 	};
+	enum class FrameTarget { BackBuffer, Offscreen };
 
 	VulkanDevice() = default;
 	~VulkanDevice();
@@ -50,7 +51,8 @@ public:
 	bool PrepareSwapchain(VkExtent2D drawableExtent);
 	void ReleaseSwapchain();
 	// A zero drawable extent suspends rendering. Every acquired frame must be presented.
-	bool BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue &clear, Frame &frame);
+	bool BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue &clear, Frame &frame,
+		FrameTarget target = FrameTarget::BackBuffer);
 	void Present();
 	void WaitIdle();
 	bool ConfigurePipelineCacheFile(const std::string &path);
@@ -70,7 +72,7 @@ public:
 	bool SupportsBCTextures() const { return supportsBCTextures_; }
 
 private:
-	struct DepthStencil
+	struct Attachment
 	{
 		VkImage image = VK_NULL_HANDLE;
 		VmaAllocation allocation = VK_NULL_HANDLE;
@@ -83,7 +85,9 @@ private:
 		VkCommandBuffer commands = VK_NULL_HANDLE;
 		VkSemaphore imageAvailable = VK_NULL_HANDLE;
 		uint64_t lastSubmission = 0;
-		DepthStencil depthStencil;
+		Attachment depthStencil;
+		Attachment offscreenColor;
+		bool offscreenUsed = false;
 		std::unique_ptr<FrameUniforms> uniforms;
 		std::vector<std::shared_ptr<void>> resources;
 	};
@@ -105,7 +109,9 @@ private:
 	void SavePipelineCacheFile() const noexcept;
 	bool UpdateSwapchain(VkExtent2D drawableExtent);
 	VkResult WaitForPresentation() const;
-	void CreateDepthStencil(DepthStencil &attachment, VkExtent2D extent);
+	void CreateAttachment(Attachment &attachment, VkExtent2D extent, VkFormat format,
+		VkImageUsageFlags usage, VkImageAspectFlags aspects);
+	void DestroyAttachment(Attachment &attachment);
 	void DestroySwapchain();
 
 	VkInstance instance_ = VK_NULL_HANDLE;
@@ -129,6 +135,8 @@ private:
 	size_t slotIndex_ = 0;
 	uint32_t imageIndex_ = 0;
 	bool frameOpen_ = false;
+	FrameTarget frameTarget_ = FrameTarget::BackBuffer;
+	bool backBufferTransferDst_ = false;
 	bool swapchainDirty_ = true;
 	bool verticalSync_ = true;
 	uint32_t imageCount_ = 3;
