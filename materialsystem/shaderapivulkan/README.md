@@ -1,6 +1,6 @@
 # Native Vulkan renderer
 
-Waf builds `libshaderapivulkan.so` with the Source interfaces `IShaderDeviceMgr`, `IShaderDevice`, and `IShaderShadow`. The smoke application loads these interfaces through the library factory, creates an SDL Vulkan window or a headless Vulkan surface, and builds its geometry through `CMeshBuilder`. The game still selects `shaderapidx9`.
+Waf builds `libshaderapivulkan.so` with the Source interfaces `IShaderDeviceMgr`, `IShaderDevice`, `IShaderShadow`, and `IHardwareConfigInternal`. The hardware config reports the selected adapter's image and sampler limits, BC compression, anisotropy, and device-local heap size. The smoke application loads these interfaces through the library factory, creates an SDL Vulkan window or a headless Vulkan surface, and builds its geometry through `CMeshBuilder`. The game still selects `shaderapidx9`.
 
 ## Build and run
 
@@ -44,4 +44,4 @@ The material command reader validates bounded Source command streams before repl
 
 Pass `--pipeline-cache /path/to/cache.vk` to persist driver pipeline data across launches. Load checks the vendor, device and driver cache UUID. Saving replaces the file atomically. [Khronos pipeline cache header](https://docs.vulkan.org/refpages/latest/refpages/source/VkPipelineCacheHeaderVersionOne.html) The device accepts precompiled SPIR-V and supports runtime compilation of Shader Model 6 HLSL through DXC. The current mode path supports one surface and a single sample per pixel.
 
-Launching the game still requires `IShaderAPI` and `IHardwareConfigInternal`, the launcher’s SDL window handoff, material pass dispatch, material render targets, and more Vulkan shader variants. The shared unlit smoke path covers unskinned base-texture draws with optional vertex color.
+Launching the game still requires `IShaderAPI`, the launcher’s SDL window handoff, material pass dispatch, material render targets, and more Vulkan shader variants. The shared unlit smoke path covers unskinned base-texture draws with optional vertex color.

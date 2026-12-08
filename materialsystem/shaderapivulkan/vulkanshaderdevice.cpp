@@ -17,8 +17,6 @@ namespace sourcevk
 {
 namespace
 {
-constexpr int SourceShaderLevel = 90;
-
 VulkanDeviceManager manager;
 VulkanShaderShadow shadow;
 
@@ -55,9 +53,11 @@ void SetSdlMode(ShaderDisplayMode_t &target, const SDL_DisplayMode &display)
 
 VulkanDeviceManager &DeviceManager() { return manager; }
 static VulkanShaderDevice &shaderDevice = manager.Device();
+static VulkanHardwareConfig &hardwareConfig = manager.HardwareConfig();
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR(VulkanDeviceManager, IShaderDeviceMgr, SHADER_DEVICE_MGR_INTERFACE_VERSION, manager)
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR(VulkanShaderDevice, IShaderDevice, SHADER_DEVICE_INTERFACE_VERSION, shaderDevice)
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR(VulkanShaderShadow, IShaderShadow, SHADERSHADOW_INTERFACE_VERSION, shadow)
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR(VulkanHardwareConfig, IHardwareConfigInternal, MATERIALSYSTEM_HARDWARECONFIG_INTERFACE_VERSION, hardwareConfig)
 
 VulkanShaderDevice::~VulkanShaderDevice()
 {
@@ -194,9 +194,7 @@ void VulkanShaderDevice::ReacquireResources()
 
 ImageFormat VulkanShaderDevice::GetBackBufferFormat() const
 {
-	if (!device_)
-		return IMAGE_FORMAT_UNKNOWN;
-	switch (device_->BackBufferFormat())
+	switch (BackBufferVkFormat())
 	{
 	case VK_FORMAT_B8G8R8A8_UNORM:
 	case VK_FORMAT_B8G8R8A8_SRGB: return IMAGE_FORMAT_BGRA8888;
@@ -449,8 +447,12 @@ InitReturnVal_t VulkanDeviceManager::Init()
 	{
 		adapters_ = EnumerateAdapters();
 		if (adapters_.empty())
+		{
 			std::fprintf(stderr, "No Vulkan 1.3 render adapters were found\n");
-		return adapters_.empty() ? INIT_FAILED : INIT_OK;
+			return INIT_FAILED;
+		}
+		hardwareConfig_.SetAdapter(adapters_[selectedAdapter_]);
+		return INIT_OK;
 	}
 	catch (const std::exception &error)
 	{
@@ -462,6 +464,7 @@ InitReturnVal_t VulkanDeviceManager::Init()
 void VulkanDeviceManager::Shutdown()
 {
 	device_.Shutdown();
+	hardwareConfig_.Reset();
 	adapters_.clear();
 	callbacks_.clear();
 	validationErrors_ = nullptr;
@@ -485,12 +488,12 @@ void VulkanDeviceManager::GetAdapterInfo(int adapter, MaterialAdapterInfo_t &inf
 	info.m_VendorID = properties.vendorID;
 	info.m_DeviceID = properties.deviceID;
 	info.m_nDriverVersionLow = properties.driverVersion;
-	info.m_nDXSupportLevel = info.m_nMaxDXSupportLevel = SourceShaderLevel;
+	info.m_nDXSupportLevel = info.m_nMaxDXSupportLevel = VulkanHardwareConfig::ShaderLevel;
 }
 
 bool VulkanDeviceManager::GetRecommendedConfigurationInfo(int adapter, int dxLevel, KeyValues *configuration)
 {
-	if (!ValidAdapter(adapter) || !configuration || (dxLevel != 0 && dxLevel != SourceShaderLevel))
+	if (!ValidAdapter(adapter) || !configuration || (dxLevel != 0 && dxLevel != VulkanHardwareConfig::ShaderLevel))
 		return false;
 	configuration->SetInt("ConVar.mat_antialias", 0);
 	configuration->SetInt("ConVar.mat_aaquality", 0);
@@ -546,6 +549,7 @@ bool VulkanDeviceManager::SetAdapter(int adapter, int flags)
 		adapters_[adapter].properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU)
 		return false;
 	selectedAdapter_ = adapter;
+	hardwareConfig_.SetAdapter(adapters_[adapter]);
 	return true;
 }
 
@@ -553,8 +557,9 @@ CreateInterfaceFn VulkanDeviceManager::SetMode(void *window, int adapter, const 
 {
 	if (adapter == -1)
 		adapter = selectedAdapter_;
-	if (!SetAdapter(adapter, 0) || !device_.SetMode(static_cast<SDL_Window *>(window), adapter, adapters_[adapter], mode, validationErrors_))
+	if (!ValidAdapter(adapter) || !device_.SetMode(static_cast<SDL_Window *>(window), adapter, adapters_[adapter], mode, validationErrors_))
 		return nullptr;
+	SetAdapter(adapter, 0);
 	const auto callbacks = callbacks_;
 	for (const auto callback : callbacks)
 		callback();

@@ -198,6 +198,11 @@ void VulkanTexture::Upload2D(IVTFTexture &texture, int frame)
 	sampler.addressModeV = (flags & TEXTUREFLAGS_CLAMPT) ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT;
 	sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	sampler.maxLod = static_cast<float>(mipCount - 1);
+	if ((flags & TEXTUREFLAGS_ANISOTROPIC) && !(flags & TEXTUREFLAGS_POINTSAMPLE) && device_.MaxSamplerAnisotropy() > 1.0f)
+	{
+		sampler.anisotropyEnable = VK_TRUE;
+		sampler.maxAnisotropy = device_.MaxSamplerAnisotropy();
+	}
 	Check(vkCreateSampler(device_.Device(), &sampler, nullptr, &allocation->sampler), "vkCreateSampler (VTF)");
 	allocation_ = std::move(allocation);
 }

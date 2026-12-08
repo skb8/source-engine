@@ -2,6 +2,7 @@
 #define SOURCE_SHADERAPIVULKAN_VULKANSHADERDEVICE_H
 
 #include "vulkangeometry.h"
+#include "vulkanhardwareconfig.h"
 #include "vulkanshadermodule.h"
 
 #include "shaderapi/IShaderDevice.h"
@@ -24,6 +25,7 @@ public:
 	void SetDrawCallback(VulkanMesh::DrawCallback callback) { draw_ = std::move(callback); }
 	void SetShaderUtil(IShaderUtil *util) { shaderUtil_ = util; }
 	SDL_Window *Window() const { return window_; }
+	VkFormat BackBufferVkFormat() const { return device_ ? device_->BackBufferFormat() : VK_FORMAT_UNDEFINED; }
 	VkShaderModule ShaderModule(const void *handle) const;
 
 	void ReleaseResources() override;
@@ -125,6 +127,7 @@ public:
 	void RemoveModeChangeCallback(ShaderModeChangeCallbackFunc_t callback) override;
 
 	VulkanShaderDevice &Device() { return device_; }
+	VulkanHardwareConfig &HardwareConfig() { return hardwareConfig_; }
 	void SetValidationCounter(std::atomic_uint *errors) { validationErrors_ = errors; }
 
 private:
@@ -134,6 +137,7 @@ private:
 	std::vector<VulkanAdapter> adapters_;
 	std::vector<ShaderModeChangeCallbackFunc_t> callbacks_;
 	VulkanShaderDevice device_;
+	VulkanHardwareConfig hardwareConfig_{device_};
 	std::atomic_uint *validationErrors_ = nullptr;
 	int selectedAdapter_ = 0;
 };

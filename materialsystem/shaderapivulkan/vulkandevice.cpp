@@ -200,15 +200,27 @@ std::vector<VulkanAdapter> EnumerateAdapters()
 	for (VkPhysicalDevice device : PhysicalDevices(instance))
 	{
 		auto adapter = ReadAdapter(device);
-		if (adapter.properties.apiVersion < VK_API_VERSION_1_3 || !HasRequiredFeatures(device) ||
+		VkPhysicalDeviceFeatures supported{};
+		if (adapter.properties.apiVersion < VK_API_VERSION_1_3 || !HasRequiredFeatures(device, &supported) ||
 			!HasExtension(DeviceExtensions(device), VK_KHR_SWAPCHAIN_EXTENSION_NAME) ||
 			ChooseDepthStencilFormat(device) == VK_FORMAT_UNDEFINED)
 			continue;
 
 		const auto families = QueueFamilies(device);
-		if (std::any_of(families.begin(), families.end(), [](const VkQueueFamilyProperties &family)
+		if (!std::any_of(families.begin(), families.end(), [](const VkQueueFamilyProperties &family)
 			{ return family.queueCount && (family.queueFlags & VK_QUEUE_GRAPHICS_BIT); }))
-			adapters.push_back(adapter);
+			continue;
+		adapter.supportsBCTextures = supported.textureCompressionBC;
+		if (supported.samplerAnisotropy)
+			adapter.maxSamplerAnisotropy = adapter.properties.limits.maxSamplerAnisotropy;
+		VkPhysicalDeviceMemoryProperties memory{};
+		vkGetPhysicalDeviceMemoryProperties(device, &memory);
+		for (uint32_t i = 0; i < memory.memoryHeapCount; ++i)
+		{
+			if (memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+				adapter.deviceLocalMemory += memory.memoryHeaps[i].size;
+		}
+		adapters.push_back(adapter);
 	}
 	std::sort(adapters.begin(), adapters.end(), [](const VulkanAdapter &a, const VulkanAdapter &b)
 	{
@@ -420,6 +432,7 @@ void VulkanDevice::SelectPhysicalDevice(const AdapterId *requested)
 		physicalDevice_ = candidate;
 		depthStencilFormat_ = depthStencilFormat;
 		supportsBCTextures_ = supported.textureCompressionBC;
+		maxSamplerAnisotropy_ = supported.samplerAnisotropy ? adapter.properties.limits.maxSamplerAnisotropy : 0.0f;
 		presentFences_ = false;
 		if (surfaceMaintenance_ && HasExtension(extensions, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
 		{
@@ -465,6 +478,7 @@ void VulkanDevice::CreateDevice()
 
 	VkPhysicalDeviceFeatures enabledFeatures{};
 	enabledFeatures.textureCompressionBC = supportsBCTextures_;
+	enabledFeatures.samplerAnisotropy = maxSamplerAnisotropy_ > 1.0f;
 
 	const char *extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME};
 	VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features12};

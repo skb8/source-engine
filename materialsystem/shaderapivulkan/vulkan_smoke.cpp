@@ -342,6 +342,11 @@ void Run(bool headless, bool offscreen, bool sharedUnlit, std::atomic_uint *vali
 		throw std::runtime_error("Cannot initialize the Vulkan shader device manager");
 	const auto shutdown = [](IShaderDeviceMgr *mgr) { mgr->Shutdown(); };
 	std::unique_ptr<IShaderDeviceMgr, decltype(shutdown)> deviceSession(manager, shutdown);
+	auto *hardware = static_cast<IHardwareConfigInternal *>(factory(MATERIALSYSTEM_HARDWARECONFIG_INTERFACE_VERSION, nullptr));
+	if (!hardware || hardware->GetSamplerCount() != SHADER_SAMPLER15 + 1 || hardware->MaxTextureWidth() <= 0 ||
+		hardware->NumVertexShaderConstants() != sourcevk::VertexRegisters{}.size() ||
+		hardware->NumPixelShaderConstants() != sourcevk::PixelRegisters{}.size())
+		throw std::runtime_error("The Vulkan factory did not report the Source material capabilities");
 
 	auto &internal = sourcevk::DeviceManager();
 	internal.SetValidationCounter(validationErrors);
@@ -360,6 +365,8 @@ void Run(bool headless, bool offscreen, bool sharedUnlit, std::atomic_uint *vali
 	auto *apiShadow = static_cast<IShaderShadow *>(interfaces(SHADERSHADOW_INTERFACE_VERSION, nullptr));
 	if (!apiDevice || !apiDevice->IsUsingGraphics() || !apiShadow)
 		throw std::runtime_error("Vulkan interfaces are unavailable after setting the mode");
+	if (!hardware->HasStencilBuffer() || hardware->StencilBufferBits() != apiDevice->StencilBufferBits())
+		throw std::runtime_error("The Vulkan hardware config does not match the video mode");
 	apiDevice->SpewDriverInfo();
 	if (!cachePath.empty())
 	{

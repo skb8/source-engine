@@ -22,6 +22,9 @@ struct VulkanAdapter
 {
 	AdapterId id;
 	VkPhysicalDeviceProperties properties;
+	VkDeviceSize deviceLocalMemory = 0;
+	float maxSamplerAnisotropy = 0.0f;
+	bool supportsBCTextures = false;
 };
 
 std::vector<VulkanAdapter> EnumerateAdapters();
@@ -72,6 +75,7 @@ public:
 	VkDescriptorSetLayout MaterialDescriptorLayout() const { return materialDescriptorLayout_; }
 	VkPipelineCache PipelineCache() const { return pipelineCache_; }
 	bool SupportsBCTextures() const { return supportsBCTextures_; }
+	float MaxSamplerAnisotropy() const { return maxSamplerAnisotropy_; }
 
 private:
 	struct Attachment
@@ -123,6 +127,7 @@ private:
 	bool surfaceMaintenance_ = false;
 	bool presentFences_ = false;
 	bool supportsBCTextures_ = false;
+	float maxSamplerAnisotropy_ = 0.0f;
 	VkPhysicalDevice physicalDevice_ = VK_NULL_HANDLE;
 	VkDevice device_ = VK_NULL_HANDLE;
 	uint32_t graphicsFamily_ = 0;
