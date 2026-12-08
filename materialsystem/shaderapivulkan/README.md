@@ -1,6 +1,6 @@
 # Native Vulkan renderer
 
-This directory contains a Vulkan 1.3 device and presentation core and a Waf target that draws textured Source vertex data through it. The game still selects `shaderapidx9`. The smoke application opens its own SDL Vulkan window or uses a headless Vulkan surface.
+Waf builds `libshaderapivulkan.so` with the Source interfaces `IShaderDeviceMgr`, `IShaderDevice`, and `IShaderShadow`. The smoke application loads these interfaces through the library factory, creates an SDL Vulkan window or a headless Vulkan surface, and builds its geometry through `CMeshBuilder`. The game still selects `shaderapidx9`.
 
 ## Build and run
 
@@ -12,7 +12,7 @@ VMA_INCLUDE_DIR=/path/to/VulkanMemoryAllocator/include ./waf configure -T releas
 ./build/materialsystem/shaderapivulkan/vulkan_smoke --validate --frames 120
 ```
 
-Waf uses DXC to precompile two base variants of `stdshaders/unlitgeneric_vs20.fxc` and the `CONVERT_TO_SRGB=0` variant of `stdshaders/unlitgeneric_ps2x.fxc`. The SPIR-V files are beside the executable and use the original static and dynamic combo indices. For a machine without a display, add `--headless` and use a driver that supports `VK_EXT_headless_surface`. The headless run changes the drawable size halfway through so it also exercises swapchain replacement. With `--validate`, the application enables synchronization validation and returns a failing status if the validation layer reports an error.
+Waf uses DXC to precompile two base variants of `stdshaders/unlitgeneric_vs20.fxc` and the `CONVERT_TO_SRGB=0` variant of `stdshaders/unlitgeneric_ps2x.fxc`. The SPIR-V files are beside the executable and use the original static and dynamic combo indices. For a machine without a display, add `--headless` and use a driver that supports `VK_EXT_headless_surface`. The headless run releases the swapchain and changes the drawable size and VSync preference halfway through. Pass `--vtf /path/to/texture.vtf` to exercise a 2D game texture in the same draw. With `--validate`, the application enables synchronization validation and returns a failing status if the validation layer reports an error.
 
 ## Engine audit
 
@@ -30,8 +30,8 @@ Waf uses DXC to precompile two base variants of `stdshaders/unlitgeneric_vs20.fx
 
 Two frame slots own primary command pools and acquire semaphores. A timeline value protects a slot until its prior graphics submission completes. Each swapchain image owns its presentation wait semaphore because a graphics timeline does not establish that WSI consumed it. When available, `VK_EXT_swapchain_maintenance1` provides presentation fences for retiring swapchain resources. Devices without the extension use the conventional idle wait on replacement and shutdown. [Khronos swapchain semaphore guidance](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html)
 
-The smoke pipeline uses dynamic rendering, a depth/stencil attachment per frame slot, and a device-local VMA vertex and index buffer. It uses `ComputeVertexDesc` from the material system for vertex stream offsets and a Vulkan implementation of `IShaderShadow` for static pipeline state. The original DX9 module uses the same vertex-description code.
+The smoke pipeline uses dynamic rendering, a depth/stencil attachment per frame slot, and a device-local VMA vertex and index buffer. It uses `ComputeVertexDesc` from the material system for vertex stream offsets and a Vulkan implementation of `IShaderShadow` for static pipeline state. The original DX9 module uses the same vertex-description code. Static geometry is uploaded to device-local buffers. Dynamic geometry uses host-visible Vulkan buffers. Each frame retains the geometry allocations it references until its timeline submission completes.
 
-The texture uploader accepts one 2D frame of an `IVTFTexture` and copies all of its mip levels. It preserves compatible BC1–3 blocks when the device supports BC textures and can use the engine's image conversion for other byte color formats. The smoke application generates a VTF checkerboard and binds Vulkan descriptors for the image, sampler and vertex constant registers. The Vulkan pipeline cache is in memory.
+The texture uploader accepts one 2D frame of an `IVTFTexture` and copies all of its mip levels. It preserves compatible BC1–3 blocks when the device supports BC textures and can use the engine's image conversion for other byte color formats. The smoke application generates a VTF checkerboard and binds Vulkan descriptors for the image, sampler and vertex constant registers. The Vulkan pipeline cache is in memory. The device accepts precompiled SPIR-V and supports runtime compilation of Shader Model 6 HLSL through DXC. The current mode path supports one surface and a single sample per pixel.
 
-Launching the game still requires the Vulkan implementations of `IShaderDeviceMgr`, `IShaderDevice`, and `IShaderAPI`, the SDL window handoff, mesh submission and render-target handling, and Vulkan variants of the shaders used by the game. The smoke draw exercises the unskinned vertex-color and textured pixel variants of the legacy unlit shaders. The main `UnlitGeneric` material also needs the variants of the shared vertex-lit and unlit shader pair.
+Launching the game still requires `IShaderAPI` and `IHardwareConfigInternal`, the launcher’s SDL window handoff, material pass dispatch, render-target handling, and Vulkan variants of the shaders used by the game. The smoke draw exercises the unskinned vertex-color and textured pixel variants of the legacy unlit shaders. The main `UnlitGeneric` material also needs the variants of the shared vertex-lit and unlit shader pair.

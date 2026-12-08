@@ -112,7 +112,112 @@ int DeviceRank(VkPhysicalDeviceType type)
 	default: return 0;
 	}
 }
+
+void CheckLoaderVersion()
+{
+	uint32_t version = 0;
+	Check(vkEnumerateInstanceVersion(&version), "vkEnumerateInstanceVersion");
+	if (version < VK_API_VERSION_1_3)
+		throw std::runtime_error("The Vulkan loader must support Vulkan 1.3");
+}
+
+VulkanAdapter ReadAdapter(VkPhysicalDevice device)
+{
+	VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+	VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id};
+	vkGetPhysicalDeviceProperties2(device, &properties);
+	VulkanAdapter adapter{};
+	std::copy_n(id.deviceUUID, adapter.id.size(), adapter.id.begin());
+	adapter.properties = properties.properties;
+	return adapter;
+}
+
+std::vector<VkPhysicalDevice> PhysicalDevices(VkInstance instance)
+{
+	return Enumerate<VkPhysicalDevice>(
+		[instance](uint32_t *count, VkPhysicalDevice *values) { return vkEnumeratePhysicalDevices(instance, count, values); },
+		"vkEnumeratePhysicalDevices");
+}
+
+std::vector<VkExtensionProperties> DeviceExtensions(VkPhysicalDevice device)
+{
+	return Enumerate<VkExtensionProperties>(
+		[device](uint32_t *count, VkExtensionProperties *values)
+		{ return vkEnumerateDeviceExtensionProperties(device, nullptr, count, values); },
+		"vkEnumerateDeviceExtensionProperties");
+}
+
+std::vector<VkQueueFamilyProperties> QueueFamilies(VkPhysicalDevice device)
+{
+	uint32_t count = 0;
+	vkGetPhysicalDeviceQueueFamilyProperties(device, &count, nullptr);
+	std::vector<VkQueueFamilyProperties> families(count);
+	vkGetPhysicalDeviceQueueFamilyProperties(device, &count, families.data());
+	families.resize(count);
+	return families;
+}
+
+bool HasRequiredFeatures(VkPhysicalDevice device, VkPhysicalDeviceFeatures *supported = nullptr)
+{
+	VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+	VkPhysicalDeviceVulkan12Features features12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &features13};
+	VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &features12};
+	vkGetPhysicalDeviceFeatures2(device, &features);
+	if (supported)
+		*supported = features.features;
+	return features13.dynamicRendering && features13.synchronization2 && features12.timelineSemaphore;
+}
+
+VkFormat ChooseDepthStencilFormat(VkPhysicalDevice physicalDevice)
+{
+	for (VkFormat format : {VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT})
+	{
+		VkFormatProperties properties;
+		vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &properties);
+		if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
+			return format;
+	}
+	return VK_FORMAT_UNDEFINED;
+}
+
 } // namespace
+
+std::vector<VulkanAdapter> EnumerateAdapters()
+{
+	CheckLoaderVersion();
+	VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+	app.pApplicationName = "Source Engine Vulkan";
+	app.apiVersion = VK_API_VERSION_1_3;
+	VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+	info.pApplicationInfo = &app;
+	VkInstance instance = VK_NULL_HANDLE;
+	Check(vkCreateInstance(&info, nullptr, &instance), "vkCreateInstance (adapter enumeration)");
+	const auto destroy = [](VkInstance handle) { vkDestroyInstance(handle, nullptr); };
+	std::unique_ptr<VkInstance_T, decltype(destroy)> owner(instance, destroy);
+
+	std::vector<VulkanAdapter> adapters;
+	for (VkPhysicalDevice device : PhysicalDevices(instance))
+	{
+		auto adapter = ReadAdapter(device);
+		if (adapter.properties.apiVersion < VK_API_VERSION_1_3 || !HasRequiredFeatures(device) ||
+			!HasExtension(DeviceExtensions(device), VK_KHR_SWAPCHAIN_EXTENSION_NAME) ||
+			ChooseDepthStencilFormat(device) == VK_FORMAT_UNDEFINED)
+			continue;
+
+		const auto families = QueueFamilies(device);
+		if (std::any_of(families.begin(), families.end(), [](const VkQueueFamilyProperties &family)
+			{ return family.queueCount && (family.queueFlags & VK_QUEUE_GRAPHICS_BIT); }))
+			adapters.push_back(adapter);
+	}
+	std::sort(adapters.begin(), adapters.end(), [](const VulkanAdapter &a, const VulkanAdapter &b)
+	{
+		const int rankA = DeviceRank(a.properties.deviceType);
+		const int rankB = DeviceRank(b.properties.deviceType);
+		return rankA == rankB ? a.id < b.id : rankA > rankB;
+	});
+	return adapters;
+}
+
 
 VulkanDevice::~VulkanDevice()
 {
@@ -120,10 +225,10 @@ VulkanDevice::~VulkanDevice()
 	{
 		if (vkDeviceWaitIdle(device_) == VK_SUCCESS)
 			WaitForPresentation();
-		DestroySwapchainImages();
-		vkDestroySwapchainKHR(device_, swapchain_, nullptr);
-		for (const FrameSlot &slot : slots_)
+		DestroySwapchain();
+		for (FrameSlot &slot : slots_)
 		{
+			slot.resources.clear();
 			vkDestroySemaphore(device_, slot.imageAvailable, nullptr);
 			vkDestroyCommandPool(device_, slot.pool, nullptr);
 		}
@@ -146,23 +251,20 @@ VulkanDevice::~VulkanDevice()
 	}
 }
 
-void VulkanDevice::Initialize(SDL_Window *window, std::atomic_uint *validationErrors)
+void VulkanDevice::Initialize(SDL_Window *window, std::atomic_uint *validationErrors, const AdapterId *adapter)
 {
 	if (instance_)
 		throw std::logic_error("VulkanDevice is already initialized");
 	CreateInstance(window, validationErrors);
 	CreateSurface(window);
-	SelectPhysicalDevice();
+	SelectPhysicalDevice(adapter);
 	CreateDevice();
 	CreateFrameSlots();
 }
 
 void VulkanDevice::CreateInstance(SDL_Window *window, std::atomic_uint *validationErrors)
 {
-	uint32_t version = 0;
-	Check(vkEnumerateInstanceVersion(&version), "vkEnumerateInstanceVersion");
-	if (version < VK_API_VERSION_1_3)
-		throw std::runtime_error("The Vulkan loader must support Vulkan 1.3");
+	CheckLoaderVersion();
 
 	std::vector<const char *> extensions;
 	if (window)
@@ -250,55 +352,33 @@ void VulkanDevice::CreateSurface(SDL_Window *window)
 	Check(createHeadlessSurface(instance_, &info, nullptr, &surface_), "vkCreateHeadlessSurfaceEXT");
 }
 
-VkFormat VulkanDevice::ChooseDepthStencilFormat(VkPhysicalDevice physicalDevice) const
-{
-	for (VkFormat format : {VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT})
-	{
-		VkFormatProperties properties;
-		vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &properties);
-		if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
-			return format;
-	}
-	return VK_FORMAT_UNDEFINED;
-}
 
-void VulkanDevice::SelectPhysicalDevice()
+void VulkanDevice::SelectPhysicalDevice(const AdapterId *requested)
 {
-	const auto devices = Enumerate<VkPhysicalDevice>(
-		[this](uint32_t *count, VkPhysicalDevice *values) { return vkEnumeratePhysicalDevices(instance_, count, values); },
-		"vkEnumeratePhysicalDevices");
-
 	int bestRank = -1;
-	for (VkPhysicalDevice candidate : devices)
+	for (VkPhysicalDevice candidate : PhysicalDevices(instance_))
 	{
-		VkPhysicalDeviceProperties properties;
-		vkGetPhysicalDeviceProperties(candidate, &properties);
-		const int rank = DeviceRank(properties.deviceType);
-		if (properties.apiVersion < VK_API_VERSION_1_3 || rank < bestRank)
+		const auto adapter = ReadAdapter(candidate);
+		const int rank = DeviceRank(adapter.properties.deviceType);
+		if (adapter.properties.apiVersion < VK_API_VERSION_1_3 || rank < bestRank ||
+			(requested && adapter.id != *requested))
 			continue;
 
-		VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-		VkPhysicalDeviceVulkan12Features features12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &features13};
-		VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &features12};
-		vkGetPhysicalDeviceFeatures2(candidate, &features);
-		if (!features13.dynamicRendering || !features13.synchronization2 || !features12.timelineSemaphore)
+		VkPhysicalDeviceFeatures supported{};
+		if (!HasRequiredFeatures(candidate, &supported))
 			continue;
 
-		const auto extensions = Enumerate<VkExtensionProperties>(
-			[candidate](uint32_t *count, VkExtensionProperties *values)
-			{ return vkEnumerateDeviceExtensionProperties(candidate, nullptr, count, values); },
-			"vkEnumerateDeviceExtensionProperties");
+		const auto extensions = DeviceExtensions(candidate);
 		if (!HasExtension(extensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
 			continue;
 
-		uint32_t familyCount = 0;
-		vkGetPhysicalDeviceQueueFamilyProperties(candidate, &familyCount, nullptr);
-		std::vector<VkQueueFamilyProperties> families(familyCount);
-		vkGetPhysicalDeviceQueueFamilyProperties(candidate, &familyCount, families.data());
+		const auto families = QueueFamilies(candidate);
 		uint32_t graphics = InvalidFamily;
 		uint32_t present = InvalidFamily;
-		for (uint32_t i = 0; i < familyCount; ++i)
+		for (uint32_t i = 0; i < families.size(); ++i)
 		{
+			if (!families[i].queueCount)
+				continue;
 			const bool supportsGraphics = (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
 			VkBool32 supportsPresent = VK_FALSE;
 			Check(vkGetPhysicalDeviceSurfaceSupportKHR(candidate, i, surface_, &supportsPresent),
@@ -334,13 +414,13 @@ void VulkanDevice::SelectPhysicalDevice()
 		bestRank = rank;
 		physicalDevice_ = candidate;
 		depthStencilFormat_ = depthStencilFormat;
-		supportsBCTextures_ = features.features.textureCompressionBC;
+		supportsBCTextures_ = supported.textureCompressionBC;
 		presentFences_ = false;
 		if (surfaceMaintenance_ && HasExtension(extensions, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
 		{
 			VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance{
 				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
-			features.pNext = &maintenance;
+			VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &maintenance};
 			vkGetPhysicalDeviceFeatures2(candidate, &features);
 			presentFences_ = maintenance.swapchainMaintenance1;
 		}
@@ -349,7 +429,8 @@ void VulkanDevice::SelectPhysicalDevice()
 	}
 
 	if (!physicalDevice_)
-		throw std::runtime_error("No Vulkan 1.3 device supports dynamic rendering, synchronization2, timeline semaphores presentation and a depth/stencil attachment");
+		throw std::runtime_error(requested ? "The selected Vulkan adapter cannot present to this surface" :
+			"No Vulkan 1.3 adapter can render and present to this surface");
 }
 
 void VulkanDevice::CreateDevice()
@@ -448,7 +529,7 @@ bool VulkanDevice::UpdateSwapchain(VkExtent2D drawableExtent)
 		{ return vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice_, surface_, count, values); },
 		"vkGetPhysicalDeviceSurfaceFormatsKHR");
 	const auto format = ChooseSurfaceFormat(formats);
-	uint32_t imageCount = std::max(caps.minImageCount, static_cast<uint32_t>(slots_.size() + 1));
+	uint32_t imageCount = std::max(caps.minImageCount, imageCount_);
 	if (caps.maxImageCount)
 		imageCount = std::min(imageCount, caps.maxImageCount);
 	VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -481,6 +562,21 @@ bool VulkanDevice::UpdateSwapchain(VkExtent2D drawableExtent)
 	info.preTransform = caps.currentTransform;
 	info.compositeAlpha = alpha;
 	info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+	if (!verticalSync_)
+	{
+		const auto presentModes = Enumerate<VkPresentModeKHR>(
+			[this](uint32_t *count, VkPresentModeKHR *modes)
+			{ return vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice_, surface_, count, modes); },
+			"vkGetPhysicalDeviceSurfacePresentModesKHR");
+		for (VkPresentModeKHR preferred : {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR})
+		{
+			if (std::find(presentModes.begin(), presentModes.end(), preferred) != presentModes.end())
+			{
+				info.presentMode = preferred;
+				break;
+			}
+		}
+	}
 	info.clipped = VK_TRUE;
 	info.oldSwapchain = swapchain_;
 
@@ -499,35 +595,46 @@ bool VulkanDevice::UpdateSwapchain(VkExtent2D drawableExtent)
 			WaitIdle();
 	}
 	VkSwapchainKHR replacement = VK_NULL_HANDLE;
-	Check(vkCreateSwapchainKHR(device_, &info, nullptr, &replacement), "vkCreateSwapchainKHR");
-	DestroySwapchainImages();
-	vkDestroySwapchainKHR(device_, swapchain_, nullptr);
+	const VkResult result = vkCreateSwapchainKHR(device_, &info, nullptr, &replacement);
+	// Passing oldSwapchain retires it even when swapchain creation fails.
+	DestroySwapchain();
+	if (result == VK_ERROR_OUT_OF_DATE_KHR)
+		return false;
+	Check(result, "vkCreateSwapchainKHR");
 	swapchain_ = replacement;
 
-	const auto images = Enumerate<VkImage>(
-		[this](uint32_t *count, VkImage *values) { return vkGetSwapchainImagesKHR(device_, swapchain_, count, values); },
-		"vkGetSwapchainImagesKHR");
-	images_.resize(images.size());
-	for (size_t i = 0; i < images.size(); ++i)
+	try
 	{
-		SwapchainImage &image = images_[i];
-		image.image = images[i];
-		VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-		view.image = image.image;
-		view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-		view.format = format.format;
-		view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-		Check(vkCreateImageView(device_, &view, nullptr, &image.view), "vkCreateImageView");
-		image.renderFinished = CreateBinarySemaphore(device_);
-		if (presentFences_)
+		const auto images = Enumerate<VkImage>(
+			[this](uint32_t *count, VkImage *values) { return vkGetSwapchainImagesKHR(device_, swapchain_, count, values); },
+			"vkGetSwapchainImagesKHR");
+		images_.resize(images.size());
+		for (size_t i = 0; i < images.size(); ++i)
 		{
-			VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-			Check(vkCreateFence(device_, &fence, nullptr, &image.presentFence), "vkCreateFence (present)");
+			SwapchainImage &image = images_[i];
+			image.image = images[i];
+			VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+			view.image = image.image;
+			view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+			view.format = format.format;
+			view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+			Check(vkCreateImageView(device_, &view, nullptr, &image.view), "vkCreateImageView");
+			image.renderFinished = CreateBinarySemaphore(device_);
+			if (presentFences_)
+			{
+				VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+				Check(vkCreateFence(device_, &fence, nullptr, &image.presentFence), "vkCreateFence (present)");
+			}
 		}
-	}
 
-	for (FrameSlot &slot : slots_)
-		CreateDepthStencil(slot.depthStencil, extent);
+		for (FrameSlot &slot : slots_)
+			CreateDepthStencil(slot.depthStencil, extent);
+	}
+	catch (...)
+	{
+		DestroySwapchain();
+		throw;
+	}
 
 	drawableExtent_ = drawableExtent;
 	colorFormat_ = format.format;
@@ -573,7 +680,7 @@ VkResult VulkanDevice::WaitForPresentation() const
 	return VK_SUCCESS;
 }
 
-void VulkanDevice::DestroySwapchainImages()
+void VulkanDevice::DestroySwapchain()
 {
 	for (FrameSlot &slot : slots_)
 	{
@@ -589,6 +696,11 @@ void VulkanDevice::DestroySwapchainImages()
 		vkDestroyImageView(device_, image.view, nullptr);
 	}
 	images_.clear();
+	vkDestroySwapchainKHR(device_, swapchain_, nullptr);
+	swapchain_ = VK_NULL_HANDLE;
+	extent_ = {};
+	colorFormat_ = VK_FORMAT_UNDEFINED;
+	swapchainDirty_ = true;
 }
 
 bool VulkanDevice::BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue &clear, Frame &frame)
@@ -607,6 +719,8 @@ bool VulkanDevice::BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue
 		wait.pValues = &slot.lastSubmission;
 		Check(vkWaitSemaphores(device_, &wait, UINT64_MAX), "vkWaitSemaphores");
 	}
+
+	slot.resources.clear();
 
 	const VkResult acquire = vkAcquireNextImageKHR(device_, swapchain_, 16'000'000, slot.imageAvailable,
 		VK_NULL_HANDLE, &imageIndex_);
@@ -729,6 +843,42 @@ void VulkanDevice::Present()
 		swapchainDirty_ = true;
 	else
 		Check(result, "vkQueuePresentKHR");
+}
+
+void VulkanDevice::ConfigurePresentation(bool verticalSync, uint32_t imageCount)
+{
+	if (verticalSync_ == verticalSync && imageCount_ == imageCount)
+		return;
+	verticalSync_ = verticalSync;
+	imageCount_ = imageCount;
+	swapchainDirty_ = true;
+}
+
+bool VulkanDevice::PrepareSwapchain(VkExtent2D drawableExtent)
+{
+	if (frameOpen_ || !device_)
+		throw std::logic_error("Preparing a swapchain requires an idle frame on an initialized device");
+	return UpdateSwapchain(drawableExtent);
+}
+
+void VulkanDevice::ReleaseSwapchain()
+{
+	if (frameOpen_)
+		throw std::logic_error("Present the active frame before releasing the swapchain");
+	if (!swapchain_)
+		return;
+	WaitIdle();
+	Check(WaitForPresentation(), "vkWaitForFences (release swapchain)");
+	for (FrameSlot &slot : slots_)
+		slot.resources.clear();
+	DestroySwapchain();
+}
+
+void VulkanDevice::Retain(std::shared_ptr<void> resource)
+{
+	if (!frameOpen_)
+		throw std::logic_error("Resource retention requires an open Vulkan frame");
+	slots_[slotIndex_].resources.push_back(std::move(resource));
 }
 
 void VulkanDevice::WaitIdle()

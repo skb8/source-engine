@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 struct SDL_Window;
@@ -13,6 +14,16 @@ struct SDL_Window;
 namespace sourcevk
 {
 void Check(VkResult result, const char *operation);
+
+using AdapterId = std::array<uint8_t, VK_UUID_SIZE>;
+
+struct VulkanAdapter
+{
+	AdapterId id;
+	VkPhysicalDeviceProperties properties;
+};
+
+std::vector<VulkanAdapter> EnumerateAdapters();
 
 class VulkanDevice
 {
@@ -31,11 +42,20 @@ public:
 	VulkanDevice &operator=(const VulkanDevice &) = delete;
 
 	// A null window requests VK_EXT_headless_surface. The validation counter, if supplied, must outlive the device.
-	void Initialize(SDL_Window *window, std::atomic_uint *validationErrors);
+	void Initialize(SDL_Window *window, std::atomic_uint *validationErrors, const AdapterId *adapter = nullptr);
+	void ConfigurePresentation(bool verticalSync, uint32_t imageCount);
+	bool PrepareSwapchain(VkExtent2D drawableExtent);
+	void ReleaseSwapchain();
 	// A zero drawable extent suspends rendering. Every acquired frame must be presented.
 	bool BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue &clear, Frame &frame);
 	void Present();
 	void WaitIdle();
+	void Retain(std::shared_ptr<void> resource);
+
+	bool FrameOpen() const { return frameOpen_; }
+	uint64_t FrameSubmissionValue() const { return lastSubmission_ + 1; }
+	VkExtent2D BackBufferExtent() const { return extent_; }
+	VkFormat BackBufferFormat() const { return colorFormat_; }
 
 	VkDevice Device() const { return device_; }
 	VkQueue GraphicsQueue() const { return graphicsQueue_; }
@@ -59,6 +79,7 @@ private:
 		VkSemaphore imageAvailable = VK_NULL_HANDLE;
 		uint64_t lastSubmission = 0;
 		DepthStencil depthStencil;
+		std::vector<std::shared_ptr<void>> resources;
 	};
 
 	struct SwapchainImage
@@ -72,14 +93,13 @@ private:
 
 	void CreateInstance(SDL_Window *window, std::atomic_uint *validationErrors);
 	void CreateSurface(SDL_Window *window);
-	void SelectPhysicalDevice();
+	void SelectPhysicalDevice(const AdapterId *adapter);
 	void CreateDevice();
 	void CreateFrameSlots();
 	bool UpdateSwapchain(VkExtent2D drawableExtent);
 	VkResult WaitForPresentation() const;
-	VkFormat ChooseDepthStencilFormat(VkPhysicalDevice physicalDevice) const;
 	void CreateDepthStencil(DepthStencil &attachment, VkExtent2D extent);
-	void DestroySwapchainImages();
+	void DestroySwapchain();
 
 	VkInstance instance_ = VK_NULL_HANDLE;
 	VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
@@ -102,6 +122,8 @@ private:
 	uint32_t imageIndex_ = 0;
 	bool frameOpen_ = false;
 	bool swapchainDirty_ = true;
+	bool verticalSync_ = true;
+	uint32_t imageCount_ = 3;
 	VkExtent2D drawableExtent_ = {};
 	VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
 	std::vector<SwapchainImage> images_;

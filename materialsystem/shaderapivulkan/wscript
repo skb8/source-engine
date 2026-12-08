@@ -63,24 +63,26 @@ def compile_smoke_shaders(self):
 
 def build(bld):
 	engine_includes = ['../../public', '../../public/tier0', '../../public/tier1']
-	bld.stlib(
+	bld.shlib(
 		source=[
 			'vulkandevice.cpp', 'vulkanshadow.cpp', 'vulkanvertex.cpp',
-			'vulkantexture.cpp', 'vulkanupload.cpp', 'vma.cpp',
+			'vulkantexture.cpp', 'vulkanupload.cpp', 'vulkangeometry.cpp',
+			'vulkanshadermodule.cpp', 'vulkanshaderdevice.cpp', 'vma.cpp',
 		],
-		target='shaderapivulkan_core',
-		use='VULKAN VMA SDL2',
+		target='shaderapivulkan',
+		use='VULKAN VMA SDL2 bitmap mathlib tier2 tier1 vstdlib tier0',
+		rpath=['$ORIGIN', '$ORIGIN/../../tier0', '$ORIGIN/../../vstdlib'],
 		includes=engine_includes,
-		cxxflags=['-std=c++17'],
-		install_path=None,
+		cxxflags=['-std=c++17', '-fvisibility=default', '-fno-fast-math'],
+		install_path=bld.env.LIBDIR,
 	)
 	bld.program(
 		source='vulkan_smoke.cpp',
 		target='vulkan_smoke',
 		features='cxx cxxprogram vulkan_smoke_shaders',
-		use='shaderapivulkan_core VULKAN VMA SDL2 vtf bitmap mathlib tier2 tier1 tier0',
+		use='vtf shaderapivulkan VULKAN VMA SDL2 bitmap mathlib tier2 tier1 tier0',
 		includes=engine_includes,
-		rpath=['$ORIGIN/../../tier0'],
+		rpath=['$ORIGIN', '$ORIGIN/../../tier0'],
 		cxxflags=['-std=c++17'],
 		install_path=None,
 	)
