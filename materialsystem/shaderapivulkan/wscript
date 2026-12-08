@@ -43,14 +43,37 @@ def compile_smoke_shaders(self):
 		'-DCOMPRESSED_VERTS=0', '-DSKINNING=0', '-DDOWATERFOG=0', '-fvk-bind-globals', '2', '0',
 	]
 	shaders = [
-		('unlitgeneric_vs20.0.0', 'vs_6_0', 'unlitgeneric_vs20.fxc', 'common_vs_fxc.h',
+		('unlitgeneric_vs20.0.0', 'vs_6_0', 'unlitgeneric_vs20.fxc', ['common_vs_fxc.h'],
 			vertex_defines + ['-DVERTEXCOLOR=0']),
-		('unlitgeneric_vs20.8.0', 'vs_6_0', 'unlitgeneric_vs20.fxc', 'common_vs_fxc.h',
+		('unlitgeneric_vs20.8.0', 'vs_6_0', 'unlitgeneric_vs20.fxc', ['common_vs_fxc.h'],
 			vertex_defines + ['-DVERTEXCOLOR=1']),
-		('unlitgeneric_ps20b.0.0', 'ps_6_0', 'unlitgeneric_ps2x.fxc', 'common_ps_fxc.h',
+		('unlitgeneric_ps20b.0.0', 'ps_6_0', 'unlitgeneric_ps2x.fxc', ['common_ps_fxc.h'],
 			['-DSOURCE_VULKAN=1', '-DSHADER_MODEL_PS_2_B=1', '-DCONVERT_TO_SRGB=0']),
 	]
-	for name, profile, filename, stage_header, flags in shaders:
+	# All Source combos except VERTEXCOLOR use their zero value in these base variants.
+	shared_base = ['-DSOURCE_VULKAN_SHARED_UNLIT_BASE=1', '-DLIGHTING_PREVIEW=0', '-HV', '2016']
+	shared_vs = ['CUBEMAP', 'HALFLAMBERT', 'FLASHLIGHT', 'SEAMLESS_BASE', 'SEAMLESS_DETAIL', 'SEPARATE_DETAIL_UVS',
+		'USE_STATIC_CONTROL_FLOW', 'DONT_GAMMA_CONVERT_VERTEX_COLOR', 'COMPRESSED_VERTS', 'DYNAMIC_LIGHT',
+		'STATIC_LIGHT', 'DOWATERFOG', 'SKINNING', 'NUM_LIGHTS']
+	shared_ps = ['DETAILTEXTURE', 'CUBEMAP', 'DIFFUSELIGHTING', 'ENVMAPMASK', 'BASEALPHAENVMAPMASK', 'SELFILLUM',
+		'FLASHLIGHT', 'SELFILLUM_ENVMAPMASK_ALPHA', 'DETAIL_BLEND_MODE', 'SEAMLESS_BASE', 'SEAMLESS_DETAIL',
+		'DISTANCEALPHA', 'DISTANCEALPHAFROMDETAIL', 'SOFT_MASK', 'OUTLINE', 'OUTER_GLOW', 'FLASHLIGHTDEPTHFILTERMODE',
+		'DEPTHBLEND', 'BLENDTINTBYBASEALPHA', 'SRGB_INPUT_ADAPTER', 'CUBEMAP_SPHERE_LEGACY', 'FLASHLIGHTSHADOWS',
+		'CONVERT_TO_SRGB']
+	for vertex_color in (0, 1):
+		defines = shared_base + ['-DVERTEXCOLOR=%d' % vertex_color]
+		shaders.extend([
+			('vertexlit_and_unlit_generic_vs20.%d.0' % (192 * vertex_color), 'vs_6_0',
+				'vertexlit_and_unlit_generic_vs20.fxc', ['common_vs_fxc.h'],
+				defines + ['-DSHADER_MODEL_VS_2_0=1', '-fvk-bind-globals', '2', '0']
+				+ ['-D%s=0' % combo for combo in shared_vs]),
+			('vertexlit_and_unlit_generic_ps20b.%d.0' % (384 * vertex_color), 'ps_6_0',
+				'vertexlit_and_unlit_generic_ps2x.fxc',
+				['common_ps_fxc.h', 'common_flashlight_fxc.h', 'common_vertexlitgeneric_dx9.h'],
+				defines + ['-DSHADER_MODEL_PS_2_B=1', '-fvk-bind-globals', '3', '0']
+				+ ['-D%s=0' % combo for combo in shared_ps]),
+		])
+	for name, profile, filename, stage_headers, flags in shaders:
 		source = shader_dir.find_resource(filename)
 		output = self.path.find_or_declare(name + '.spv')
 		task = self.create_task('dxc_spirv', source, output)
@@ -58,7 +81,7 @@ def compile_smoke_shaders(self):
 		task.env.DXC_PROFILE = profile
 		task.env.DXC_ENTRY = 'main'
 		task.env.DXC_DEFINES = flags
-		task.dep_nodes = [shader_dir.find_resource(header) for header in shared_headers + [stage_header]]
+		task.dep_nodes = [shader_dir.find_resource(header) for header in shared_headers + stage_headers]
 
 
 def build(bld):

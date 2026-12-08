@@ -46,12 +46,20 @@ void BuildTriangle(IMesh &mesh)
 	builder.End();
 }
 
-void SetTriangleShadow(IShaderShadow &api, bool vertexColor)
+void SetTriangleShadow(IShaderShadow &api, bool vertexColor, bool sharedUnlit)
 {
 	api.SetDefaultState();
 	api.VertexShaderVertexFormat(vertexColor ? vertexFlags : VERTEX_POSITION, 1, nullptr, 0);
-	api.SetVertexShader("unlitgeneric_vs20", vertexColor ? 8 : 0);
-	api.SetPixelShader("unlitgeneric_ps20b", 0);
+	if (sharedUnlit)
+	{
+		api.SetVertexShader("vertexlit_and_unlit_generic_vs20", vertexColor ? 192 : 0);
+		api.SetPixelShader("vertexlit_and_unlit_generic_ps20b", vertexColor ? 384 : 0);
+	}
+	else
+	{
+		api.SetVertexShader("unlitgeneric_vs20", vertexColor ? 8 : 0);
+		api.SetPixelShader("unlitgeneric_ps20b", 0);
+	}
 	api.EnableTexture(SHADER_SAMPLER0, true);
 	api.EnableSRGBRead(SHADER_SAMPLER0, vertexColor);
 	api.EnableCulling(false);
@@ -108,7 +116,7 @@ void UploadVtf(sourcevk::VulkanTexture &texture, const std::string &path)
 
 constexpr ShaderAPITextureHandle_t BaseTextureHandle = 1;
 
-sourcevk::VulkanMaterialCommands MakeTriangleCommands(bool vertexColor)
+sourcevk::VulkanMaterialCommands MakeTriangleCommands(bool vertexColor, bool sharedUnlit)
 {
 	CCommandBufferBuilder<CFixedCommandStorageBuffer<256>> common;
 	constexpr float viewProjection[] = {
@@ -117,6 +125,7 @@ sourcevk::VulkanMaterialCommands MakeTriangleCommands(bool vertexColor)
 	constexpr float textureTransform[] = {1, 0, 0, 0, 0, 1, 0, 0};
 	constexpr float model[] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 	common.SetVertexShaderConstant(8, viewProjection, 4);
+	common.SetVertexShaderConstant4(13, 0, 0, 1, 0);
 	common.SetVertexShaderConstant(48, textureTransform, 2);
 	common.SetVertexShaderConstant(58, model, 3);
 	common.End();
@@ -125,17 +134,26 @@ sourcevk::VulkanMaterialCommands MakeTriangleCommands(bool vertexColor)
 	draw.Call(common.Base());
 	draw.SetVertexShaderIndex(0);
 	draw.SetPixelShaderIndex(0);
-	if (vertexColor)
+	if (sharedUnlit)
+	{
+		if (vertexColor)
+			draw.SetPixelShaderConstant4(1, 1, 1, 1, 1);
+		else
+			draw.SetPixelShaderConstant4(1, 1, 0.65f, 0.65f, 0.85f);
+		draw.SetPixelShaderConstant4(30, 1, 1, 1, 1);
+	}
+	else if (vertexColor)
 	{
 		draw.SetVertexShaderConstant4(47, 1, 1, 1, 1);
 		draw.SetVertexShaderConstant4(54, 1, 0, 0, 0);
-		draw.BindTexture(SHADER_SAMPLER0, BaseTextureHandle);
 	}
 	else
-	{
 		draw.SetVertexShaderConstant4(47, 1, 0.65f, 0.65f, 0.85f);
+
+	if (vertexColor)
+		draw.BindTexture(SHADER_SAMPLER0, BaseTextureHandle);
+	else
 		draw.BindStandardTexture(SHADER_SAMPLER0, TEXTURE_WHITE);
-	}
 	draw.End();
 	return sourcevk::VulkanMaterialCommands::Compile({draw.Base(), draw.Size()}, {{common.Base(), common.Size()}});
 }
@@ -153,11 +171,12 @@ struct ShaderHandles
 {
 	IShaderDevice &device;
 	std::array<VertexShaderHandle_t, 2> vertices{};
-	PixelShaderHandle_t pixel = PIXEL_SHADER_HANDLE_INVALID;
+	std::array<PixelShaderHandle_t, 2> pixels{};
 
 	~ShaderHandles()
 	{
-		device.DestroyPixelShader(pixel);
+		for (auto pixel : pixels)
+			device.DestroyPixelShader(pixel);
 		for (auto vertex : vertices)
 			device.DestroyVertexShader(vertex);
 	}
@@ -172,26 +191,26 @@ class TriangleRenderer
 {
 public:
 	TriangleRenderer(sourcevk::VulkanShaderDevice &engineDevice, IShaderDevice &apiDevice,
-		IShaderShadow &apiShadow, const std::string &shaderPath, const std::string &vtfPath)
+		IShaderShadow &apiShadow, const std::string &shaderPath, const std::string &vtfPath, bool sharedUnlit)
 		: engineDevice_(engineDevice), device_(engineDevice.Native()), apiDevice_(apiDevice),
 		  texture_(device_), white_(device_), shaders_{apiDevice}, pipelines_(device_)
 	{
 		for (unsigned int panel = 0; panel < materials_.size(); ++panel)
 		{
 			const bool vertexColor = panel == 0;
-			SetTriangleShadow(apiShadow, vertexColor);
+			SetTriangleShadow(apiShadow, vertexColor, sharedUnlit);
 			shadows_[panel] = static_cast<sourcevk::VulkanShaderShadow &>(apiShadow).State();
-			materials_[panel] = MakeTriangleCommands(vertexColor);
+			materials_[panel] = MakeTriangleCommands(vertexColor, sharedUnlit);
 			materials_[panel].Apply(drawState_);
 			sourcevk::SpirvShaderBuffer vertex(shaderPath + ShaderFilename(shadows_[panel].vertexShader, drawState_.vertexCombo));
 			shaders_.vertices[panel] = apiDevice_.CreateVertexShader(&vertex);
 			if (!shaders_.vertices[panel])
 				throw std::runtime_error("Cannot create the Vulkan material vertex shader");
+			sourcevk::SpirvShaderBuffer pixel(shaderPath + ShaderFilename(shadows_[panel].pixelShader, drawState_.pixelCombo));
+			shaders_.pixels[panel] = apiDevice_.CreatePixelShader(&pixel);
+			if (!shaders_.pixels[panel])
+				throw std::runtime_error("Cannot create the Vulkan material pixel shader");
 		}
-		sourcevk::SpirvShaderBuffer pixel(shaderPath + ShaderFilename(shadows_[0].pixelShader, drawState_.pixelCombo));
-		shaders_.pixel = apiDevice_.CreatePixelShader(&pixel);
-		if (!shaders_.pixel)
-			throw std::runtime_error("Cannot create the Vulkan material pixel shader");
 
 		mesh_ = apiDevice_.CreateStaticMesh(shadows_[0].vertexFormat, "Vulkan smoke");
 		BuildTriangle(*mesh_);
@@ -243,7 +262,7 @@ public:
 		{
 			materials_[panel].Apply(drawState_);
 			const sourcevk::GraphicsDrawState draw{
-				engineDevice_.ShaderModule(shaders_.vertices[panel]), engineDevice_.ShaderModule(shaders_.pixel),
+				engineDevice_.ShaderModule(shaders_.vertices[panel]), engineDevice_.ShaderModule(shaders_.pixels[panel]),
 				mesh_->GetVertexFormat(), VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
 				frame.colorFormat, frame.depthStencilFormat, VK_FRONT_FACE_CLOCKWISE
 			};
@@ -299,7 +318,7 @@ struct SdlVideo
 	~SdlVideo() { SDL_Quit(); }
 };
 
-void Run(bool headless, bool offscreen, std::atomic_uint *validationErrors, unsigned frameLimit,
+void Run(bool headless, bool offscreen, bool sharedUnlit, std::atomic_uint *validationErrors, unsigned frameLimit,
 	const std::string &vtfPath, const std::string &cachePath)
 {
 	SdlVideo video(headless);
@@ -348,7 +367,7 @@ void Run(bool headless, bool offscreen, std::atomic_uint *validationErrors, unsi
 		std::printf("Vulkan pipeline cache: %s\n", loaded ? "loaded" : "empty");
 	}
 
-	TriangleRenderer renderer(internal.Device(), *apiDevice, *apiShadow, shaderPath.get(), vtfPath);
+	TriangleRenderer renderer(internal.Device(), *apiDevice, *apiShadow, shaderPath.get(), vtfPath, sharedUnlit);
 
 	const auto target = offscreen ? sourcevk::VulkanDevice::FrameTarget::Offscreen
 		: sourcevk::VulkanDevice::FrameTarget::BackBuffer;
@@ -385,8 +404,9 @@ void Run(bool headless, bool offscreen, std::atomic_uint *validationErrors, unsi
 		else
 			SDL_Delay(16);
 	}
-	std::printf("Submitted %u Vulkan frames using %zu graphics pipelines (%s)\n", frames,
-		renderer.PipelineCount(), offscreen ? "offscreen copy" : "direct back buffer");
+	std::printf("Submitted %u Vulkan frames using %zu graphics pipelines (%s, %s)\n", frames,
+		renderer.PipelineCount(), offscreen ? "offscreen copy" : "direct back buffer",
+		sharedUnlit ? "shared UnlitGeneric shaders" : "legacy UnlitGeneric shaders");
 }
 } // namespace
 
@@ -397,6 +417,7 @@ int main(int argc, char **argv)
 		bool validation = false;
 		bool headless = false;
 		bool offscreen = false;
+		bool sharedUnlit = false;
 		unsigned frames = 0;
 		std::string vtfPath;
 		std::string cachePath;
@@ -408,6 +429,8 @@ int main(int argc, char **argv)
 				headless = true;
 			else if (std::strcmp(argv[i], "--offscreen") == 0)
 				offscreen = true;
+			else if (std::strcmp(argv[i], "--shared-unlit") == 0)
+				sharedUnlit = true;
 			else if (std::strcmp(argv[i], "--pipeline-cache") == 0 && i + 1 < argc)
 				cachePath = argv[++i];
 			else if (std::strcmp(argv[i], "--vtf") == 0 && i + 1 < argc)
@@ -421,13 +444,13 @@ int main(int argc, char **argv)
 					throw std::runtime_error("--frames requires a positive integer");
 			}
 			else
-				throw std::runtime_error("Usage: vulkan_smoke [--validate] [--headless] [--offscreen] "
+				throw std::runtime_error("Usage: vulkan_smoke [--validate] [--headless] [--offscreen] [--shared-unlit] "
 					"[--frames N] [--vtf FILE] [--pipeline-cache FILE]");
 		}
 		if (headless && frames == 0)
 			frames = 120;
 		std::atomic_uint validationErrors{0};
-		Run(headless, offscreen, validation ? &validationErrors : nullptr, frames, vtfPath, cachePath);
+		Run(headless, offscreen, sharedUnlit, validation ? &validationErrors : nullptr, frames, vtfPath, cachePath);
 		if (validationErrors.load(std::memory_order_relaxed) != 0)
 			throw std::runtime_error("Vulkan Validation Layers reported errors");
 		return 0;

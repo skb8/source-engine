@@ -120,7 +120,14 @@ struct VS_OUTPUT
 
 };
 
+#if defined( SOURCE_VULKAN_SHARED_UNLIT_BASE )
+#if CUBEMAP || FLASHLIGHT || SEAMLESS_BASE || SEAMLESS_DETAIL || SEPARATE_DETAIL_UVS || COMPRESSED_VERTS || DYNAMIC_LIGHT || STATIC_LIGHT || SKINNING || LIGHTING_PREVIEW || MORPHING
+#error The Vulkan base unlit vertex shader requires an unskinned, unlit stream with one texture coordinate
+#endif
+VS_OUTPUT UnlitBaseVertex( const VS_INPUT v )
+#else
 VS_OUTPUT main( const VS_INPUT v )
+#endif
 {
 	VS_OUTPUT o = ( VS_OUTPUT )0;
 
@@ -246,4 +253,42 @@ VS_OUTPUT main( const VS_INPUT v )
 	return o;
 }
 
+#if defined( SOURCE_VULKAN_SHARED_UNLIT_BASE )
+// The base unlit variants have one texture coordinate and no flex, lighting or skinning streams.
+struct VulkanUnlitVertex
+{
+	[[vk::location(0)]] float4 position : POSITION;
+#if VERTEXCOLOR
+	[[vk::location(1)]] float4 color : COLOR0;
+#endif
+	[[vk::location(2)]] float4 texCoord : TEXCOORD0;
+};
 
+struct VulkanUnlitVaryings
+{
+	float4 position : SV_Position;
+	[[vk::location(0)]] float2 baseTexCoord : TEXCOORD0;
+	[[vk::location(1)]] float4 color : TEXCOORD2;
+	[[vk::location(2)]] float4 projPos : TEXCOORD6;
+	[[vk::location(3)]] float4 worldPos_projPosZ : TEXCOORD7;
+};
+
+VulkanUnlitVaryings main( VulkanUnlitVertex vertex )
+{
+	VS_INPUT input = ( VS_INPUT )0;
+	input.vPos = vertex.position;
+	input.vTexCoord0 = vertex.texCoord;
+#if VERTEXCOLOR
+	input.vColor = vertex.color;
+#endif
+
+	const VS_OUTPUT legacy = UnlitBaseVertex( input );
+	VulkanUnlitVaryings output;
+	output.position = legacy.projPos;
+	output.baseTexCoord = legacy.baseTexCoord;
+	output.color = legacy.color;
+	output.projPos = legacy.vProjPos;
+	output.worldPos_projPosZ = legacy.worldPos_ProjPosZ;
+	return output;
+}
+#endif

@@ -12,7 +12,9 @@ VMA_INCLUDE_DIR=/path/to/VulkanMemoryAllocator/include ./waf configure -T releas
 ./build/materialsystem/shaderapivulkan/vulkan_smoke --validate --frames 120
 ```
 
-Waf uses DXC to precompile two base variants of `stdshaders/unlitgeneric_vs20.fxc` and the `CONVERT_TO_SRGB=0` variant of `stdshaders/unlitgeneric_ps2x.fxc`. The SPIR-V files are beside the executable and use the original static and dynamic combo indices. For a machine without a display, add `--headless` and use a driver that supports `VK_EXT_headless_surface`. The headless run releases the swapchain and changes the drawable size and VSync preference halfway through. Pass `--vtf /path/to/texture.vtf` to exercise a 2D game texture in the same draw. With `--validate`, the application enables synchronization validation and returns a failing status if the validation layer reports an error.
+Waf uses DXC to precompile base variants of the legacy unlit shaders and the shared `vertexlit_and_unlit_generic` pair used by the DX9 `UnlitGeneric` material. The SPIR-V files are beside the executable and use the original static and dynamic combo indices. Pass `--shared-unlit` to draw the base-texture variants of the shared pair with and without vertex color. This path supplies material modulation and light scale through the original fragment constant registers.
+
+For a machine without a display, add `--headless` and use a driver that supports `VK_EXT_headless_surface`. The headless run releases the swapchain and changes the drawable size and VSync preference halfway through. Pass `--vtf /path/to/texture.vtf` to exercise a 2D game texture in the same draw. With `--validate`, the application enables synchronization validation and returns a failing status if the validation layer reports an error.
 
 ## Engine audit
 
@@ -42,4 +44,4 @@ The material command reader validates bounded Source command streams before repl
 
 Pass `--pipeline-cache /path/to/cache.vk` to persist driver pipeline data across launches. Load checks the vendor, device and driver cache UUID. Saving replaces the file atomically. [Khronos pipeline cache header](https://docs.vulkan.org/refpages/latest/refpages/source/VkPipelineCacheHeaderVersionOne.html) The device accepts precompiled SPIR-V and supports runtime compilation of Shader Model 6 HLSL through DXC. The current mode path supports one surface and a single sample per pixel.
 
-Launching the game still requires `IShaderAPI` and `IHardwareConfigInternal`, the launcher’s SDL window handoff, material pass dispatch, render-target handling, and Vulkan variants of the shaders used by the game. The smoke draw exercises the unskinned vertex-color and textured pixel variants of the legacy unlit shaders. The main `UnlitGeneric` material also needs the variants of the shared vertex-lit and unlit shader pair.
+Launching the game still requires `IShaderAPI` and `IHardwareConfigInternal`, the launcher’s SDL window handoff, material pass dispatch, material render targets, and more Vulkan shader variants. The shared unlit smoke path covers unskinned base-texture draws with optional vertex color.
