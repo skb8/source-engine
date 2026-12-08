@@ -95,7 +95,14 @@ struct VS_OUTPUT
 
 };
 
+#if defined( SOURCE_VULKAN_LIGHTMAPPED_BASE )
+#if ENVMAP_MASK || TANGENTSPACE || BUMPMAP || DIFFUSEBUMPMAP || VERTEXCOLOR || VERTEXALPHATEXBLENDFACTOR || RELIEF_MAPPING || SEAMLESS || BUMPMASK || FLASHLIGHT || LIGHTING_PREVIEW
+#error The Vulkan base lightmapped vertex shader requires position, base UV and lightmap UV
+#endif
+VS_OUTPUT LightmappedBaseVertex( const VS_INPUT v )
+#else
 VS_OUTPUT main( const VS_INPUT v )
+#endif
 {
 	VS_OUTPUT o = ( VS_OUTPUT )0;
 
@@ -252,3 +259,38 @@ VS_OUTPUT main( const VS_INPUT v )
 	
 	return o;
 }
+
+#if defined( SOURCE_VULKAN_LIGHTMAPPED_BASE )
+struct VulkanLightmappedVertex
+{
+	[[vk::location(0)]] float3 position : POSITION;
+	[[vk::location(2)]] float2 baseTexCoord : TEXCOORD0;
+	[[vk::location(3)]] float2 lightmapTexCoord : TEXCOORD1;
+};
+
+struct VulkanLightmappedVaryings
+{
+	float4 position : SV_Position;
+	[[vk::location(0)]] float2 baseTexCoord : TEXCOORD0;
+	[[vk::location(1)]] float4 lightmapTexCoord : TEXCOORD2;
+	[[vk::location(2)]] float4 color : COLOR0;
+	[[vk::location(3)]] float4 worldPos_projPosZ : TEXCOORD4;
+};
+
+VulkanLightmappedVaryings main( VulkanLightmappedVertex vertex )
+{
+	VS_INPUT input = ( VS_INPUT )0;
+	input.vPos = vertex.position;
+	input.vBaseTexCoord = vertex.baseTexCoord;
+	input.vLightmapTexCoord = vertex.lightmapTexCoord;
+
+	const VS_OUTPUT legacy = LightmappedBaseVertex( input );
+	VulkanLightmappedVaryings output;
+	output.position = legacy.projPos;
+	output.baseTexCoord = legacy.baseTexCoord;
+	output.lightmapTexCoord = legacy.lightmapTexCoord1And2;
+	output.color = legacy.vertexColor;
+	output.worldPos_projPosZ = legacy.worldPos_projPosZ;
+	return output;
+}
+#endif

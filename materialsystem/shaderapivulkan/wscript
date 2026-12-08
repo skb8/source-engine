@@ -73,6 +73,24 @@ def compile_smoke_shaders(self):
 				defines + ['-DSHADER_MODEL_PS_2_B=1', '-fvk-bind-globals', '3', '0']
 				+ ['-D%s=0' % combo for combo in shared_ps]),
 		])
+
+	lightmapped_base = ['-DSOURCE_VULKAN_LIGHTMAPPED_BASE=1', '-DFASTPATH=0', '-DLIGHTING_PREVIEW=0', '-HV', '2016']
+	lightmapped_vs = ['ENVMAP_MASK', 'TANGENTSPACE', 'BUMPMAP', 'DIFFUSEBUMPMAP', 'VERTEXCOLOR',
+		'VERTEXALPHATEXBLENDFACTOR', 'RELIEF_MAPPING', 'SEAMLESS', 'BUMPMASK', 'FLASHLIGHT', 'DOWATERFOG']
+	lightmapped_ps = ['MASKEDBLENDING', 'BASETEXTURE2', 'DETAILTEXTURE', 'BUMPMAP', 'BUMPMAP2', 'CUBEMAP', 'ENVMAPMASK',
+		'BASEALPHAENVMAPMASK', 'SELFILLUM', 'NORMALMAPALPHAENVMAPMASK', 'DIFFUSEBUMPMAP', 'BASETEXTURENOENVMAP',
+		'BASETEXTURE2NOENVMAP', 'WARPLIGHTING', 'FANCY_BLENDING', 'RELIEF_MAPPING', 'SEAMLESS', 'OUTLINE', 'SOFTEDGES',
+		'BUMPMASK', 'NORMAL_DECODE_MODE', 'NORMALMASK_DECODE_MODE', 'DETAIL_BLEND_MODE', 'FLASHLIGHT',
+		'FASTPATHENVMAPCONTRAST', 'WRITEWATERFOGTODESTALPHA', 'PIXELFOGTYPE', 'WRITE_DEPTH_TO_DESTALPHA']
+	shaders.extend([
+		('lightmappedgeneric_vs20.0.0', 'vs_6_0', 'lightmappedgeneric_vs20.fxc', ['common_vs_fxc.h'],
+			lightmapped_base + ['-DSHADER_MODEL_VS_2_0=1', '-fvk-bind-globals', '2', '0']
+			+ ['-D%s=0' % combo for combo in lightmapped_vs]),
+		('lightmappedgeneric_ps20b.0.0', 'ps_6_0', 'lightmappedgeneric_ps2x.fxc',
+			['lightmappedgeneric_ps2_3_x.h', 'common_lightmappedgeneric_fxc.h', 'common_ps_fxc.h', 'common_flashlight_fxc.h'],
+			lightmapped_base + ['-DSHADER_MODEL_PS_2_B=1', '-fvk-bind-globals', '3', '0']
+			+ ['-D%s=0' % combo for combo in lightmapped_ps]),
+	])
 	for name, profile, filename, stage_headers, flags in shaders:
 		source = shader_dir.find_resource(filename)
 		output = self.path.find_or_declare(name + '.spv')

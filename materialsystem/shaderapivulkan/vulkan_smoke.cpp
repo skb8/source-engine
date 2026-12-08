@@ -27,7 +27,9 @@ using sourcevk::Check;
 
 constexpr unsigned int vertexFlags = VERTEX_POSITION | VERTEX_COLOR;
 
-void BuildTriangle(IMesh &mesh)
+enum class SmokeShader { LegacyUnlit, SharedUnlit, Lightmapped };
+
+void BuildTriangle(IMesh &mesh, bool lightmapped)
 {
 	constexpr float positions[][3] = {{0.0f, -0.65f, 0.5f}, {0.65f, 0.55f, 0.5f}, {-0.65f, 0.55f, 0.5f}};
 	constexpr float texCoords[][2] = {{0.5f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
@@ -37,8 +39,11 @@ void BuildTriangle(IMesh &mesh)
 	for (uint16_t i = 0; i < 3; ++i)
 	{
 		builder.Position3fv(positions[i]);
-		builder.Color4ubv(colors[i]);
+		if (!lightmapped)
+			builder.Color4ubv(colors[i]);
 		builder.TexCoord2fv(0, texCoords[i]);
+		if (lightmapped)
+			builder.TexCoord2f(1, 0.125f + texCoords[i][0] * 0.75f, 0.125f + texCoords[i][1] * 0.75f);
 		builder.AdvanceVertex();
 		builder.Index(i);
 		builder.AdvanceIndex();
@@ -46,11 +51,20 @@ void BuildTriangle(IMesh &mesh)
 	builder.End();
 }
 
-void SetTriangleShadow(IShaderShadow &api, bool vertexColor, bool sharedUnlit)
+void SetTriangleShadow(IShaderShadow &api, bool textured, SmokeShader shader)
 {
 	api.SetDefaultState();
-	api.VertexShaderVertexFormat(vertexColor ? vertexFlags : VERTEX_POSITION, 1, nullptr, 0);
-	if (sharedUnlit)
+	const bool lightmapped = textured && shader == SmokeShader::Lightmapped;
+	const bool vertexColor = textured && !lightmapped;
+	api.VertexShaderVertexFormat(vertexColor ? vertexFlags : VERTEX_POSITION, lightmapped ? 2 : 1, nullptr, 0);
+	if (lightmapped)
+	{
+		api.SetVertexShader("lightmappedgeneric_vs20", 0);
+		api.SetPixelShader("lightmappedgeneric_ps20b", 0);
+		api.EnableTexture(SHADER_SAMPLER1, true);
+		api.EnableSRGBRead(SHADER_SAMPLER1, true);
+	}
+	else if (shader != SmokeShader::LegacyUnlit)
 	{
 		api.SetVertexShader("vertexlit_and_unlit_generic_vs20", vertexColor ? 192 : 0);
 		api.SetPixelShader("vertexlit_and_unlit_generic_ps20b", vertexColor ? 384 : 0);
@@ -61,11 +75,11 @@ void SetTriangleShadow(IShaderShadow &api, bool vertexColor, bool sharedUnlit)
 		api.SetPixelShader("unlitgeneric_ps20b", 0);
 	}
 	api.EnableTexture(SHADER_SAMPLER0, true);
-	api.EnableSRGBRead(SHADER_SAMPLER0, vertexColor);
+	api.EnableSRGBRead(SHADER_SAMPLER0, textured);
 	api.EnableCulling(false);
 	api.EnableAlphaWrites(true);
 	api.EnableSRGBWrite(true);
-	if (!vertexColor)
+	if (!textured)
 	{
 		api.EnableBlending(true);
 		api.BlendFunc(SHADER_BLEND_SRC_ALPHA, SHADER_BLEND_ONE_MINUS_SRC_ALPHA);
@@ -115,33 +129,41 @@ ShaderAPITextureHandle_t UploadVtf(sourcevk::VulkanTextureRegistry &textures, co
 	return handle;
 }
 
-sourcevk::VulkanMaterialCommands MakeTriangleCommands(bool vertexColor, bool sharedUnlit, ShaderAPITextureHandle_t baseTexture)
+sourcevk::VulkanMaterialCommands MakeTriangleCommands(bool textured, SmokeShader shader, ShaderAPITextureHandle_t baseTexture)
 {
+	const bool lightmapped = textured && shader == SmokeShader::Lightmapped;
 	CCommandBufferBuilder<CFixedCommandStorageBuffer<256>> common;
 	constexpr float viewProjection[] = {
 		1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1
 	};
 	constexpr float textureTransform[] = {1, 0, 0, 0, 0, 1, 0, 0};
 	constexpr float model[] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-	common.SetVertexShaderConstant(8, viewProjection, 4);
-	common.SetVertexShaderConstant4(13, 0, 0, 1, 0);
+	common.SetVertexShaderConstant(lightmapped ? 4 : 8, viewProjection, 4);
+	common.SetVertexShaderConstant4(lightmapped ? 12 : 13, 0, 0, 1, 0);
 	common.SetVertexShaderConstant(48, textureTransform, 2);
 	common.SetVertexShaderConstant(58, model, 3);
 	common.End();
 
-	CCommandBufferBuilder<CFixedCommandStorageBuffer<128>> draw;
+	CCommandBufferBuilder<CFixedCommandStorageBuffer<192>> draw;
 	draw.Call(common.Base());
 	draw.SetVertexShaderIndex(0);
 	draw.SetPixelShaderIndex(0);
-	if (sharedUnlit)
+	if (lightmapped)
 	{
-		if (vertexColor)
+		draw.SetVertexShaderConstant4(47, 1, 1, 1, 1);
+		draw.SetPixelShaderConstant4(12, 1, 1, 1, 1);
+		draw.SetPixelShaderConstant4(30, 1, 1, 1, 1);
+		draw.BindStandardTexture(SHADER_SAMPLER1, TEXTURE_LIGHTMAP);
+	}
+	else if (shader != SmokeShader::LegacyUnlit)
+	{
+		if (textured)
 			draw.SetPixelShaderConstant4(1, 1, 1, 1, 1);
 		else
 			draw.SetPixelShaderConstant4(1, 1, 0.65f, 0.65f, 0.85f);
 		draw.SetPixelShaderConstant4(30, 1, 1, 1, 1);
 	}
-	else if (vertexColor)
+	else if (textured)
 	{
 		draw.SetVertexShaderConstant4(47, 1, 1, 1, 1);
 		draw.SetVertexShaderConstant4(54, 1, 0, 0, 0);
@@ -149,7 +171,7 @@ sourcevk::VulkanMaterialCommands MakeTriangleCommands(bool vertexColor, bool sha
 	else
 		draw.SetVertexShaderConstant4(47, 1, 0.65f, 0.65f, 0.85f);
 
-	if (vertexColor)
+	if (textured)
 		draw.BindTexture(SHADER_SAMPLER0, baseTexture);
 	else
 		draw.BindStandardTexture(SHADER_SAMPLER0, TEXTURE_WHITE);
@@ -165,6 +187,21 @@ ShaderAPITextureHandle_t UploadWhite(sourcevk::VulkanTextureRegistry &textures)
 	};
 	textures.Get(handle).Update2D(0, {{0, 0}, {2, 2}}, IMAGE_FORMAT_BGRX8888, pixels, sizeof(pixels[0]));
 	textures.SetStandard(TEXTURE_WHITE, handle);
+	return handle;
+}
+
+ShaderAPITextureHandle_t UploadLightmap(sourcevk::VulkanTextureRegistry &textures)
+{
+	constexpr VkExtent2D extent{4, 4};
+	const auto handle = textures.Create2D(extent, 1, IMAGE_FORMAT_BGRX8888, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT);
+	unsigned char lightmap[extent.height][extent.width][4]{};
+	for (uint32_t y = 0; y < extent.height; ++y)
+	{
+		for (uint32_t x = 0; x < extent.width; ++x)
+			std::fill_n(lightmap[y][x], 3, 60 + 40 * x + 20 * y);
+	}
+	textures.Get(handle).Update2D(0, {{0, 0}, extent}, IMAGE_FORMAT_BGRX8888, lightmap);
+	textures.SetStandard(TEXTURE_LIGHTMAP, handle);
 	return handle;
 }
 
@@ -192,18 +229,21 @@ class TriangleRenderer
 {
 public:
 	TriangleRenderer(sourcevk::VulkanShaderDevice &engineDevice, IShaderDevice &apiDevice,
-		IShaderShadow &apiShadow, const std::string &shaderPath, const std::string &vtfPath, bool sharedUnlit)
+		IShaderShadow &apiShadow, const std::string &shaderPath, const std::string &vtfPath, SmokeShader shader)
 		: engineDevice_(engineDevice), device_(engineDevice.Native()), apiDevice_(apiDevice),
 		  textures_(device_), shaders_{apiDevice}, pipelines_(device_)
 	{
 		const auto baseTexture = vtfPath.empty() ? UploadCheckerboard(textures_) : UploadVtf(textures_, vtfPath);
-		white_ = UploadWhite(textures_);
+		updateTexture_ = UploadWhite(textures_);
+		const bool lightmapped = shader == SmokeShader::Lightmapped;
+		if (lightmapped)
+			updateTexture_ = UploadLightmap(textures_);
 		for (unsigned int panel = 0; panel < materials_.size(); ++panel)
 		{
-			const bool vertexColor = panel == 0;
-			SetTriangleShadow(apiShadow, vertexColor, sharedUnlit);
+			const bool textured = panel == 0;
+			SetTriangleShadow(apiShadow, textured, shader);
 			shadows_[panel] = static_cast<sourcevk::VulkanShaderShadow &>(apiShadow).State();
-			materials_[panel] = MakeTriangleCommands(vertexColor, sharedUnlit, baseTexture);
+			materials_[panel] = MakeTriangleCommands(textured, shader, baseTexture);
 			materials_[panel].Apply(drawState_);
 			sourcevk::SpirvShaderBuffer vertex(shaderPath + ShaderFilename(shadows_[panel].vertexShader, drawState_.vertexCombo));
 			shaders_.vertices[panel] = apiDevice_.CreateVertexShader(&vertex);
@@ -216,7 +256,7 @@ public:
 		}
 
 		mesh_ = apiDevice_.CreateStaticMesh(shadows_[0].vertexFormat, "Vulkan smoke");
-		BuildTriangle(*mesh_);
+		BuildTriangle(*mesh_, lightmapped);
 		const VkDescriptorSetLayout descriptorLayout = device_.MaterialDescriptorLayout();
 		VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
 		info.setLayoutCount = 1;
@@ -258,11 +298,11 @@ public:
 		commands_ = frame.commands;
 		for (unsigned int panel = 0; panel < materials_.size(); ++panel)
 		{
-			if (panel == 1 && !patchedWhite_)
+			if (panel == 1 && !updatedTexture_)
 			{
 				constexpr unsigned char whitePixel[] = {255, 255, 255, 0};
-				textures_.Get(white_).Update2D(0, {{1, 1}, {1, 1}}, IMAGE_FORMAT_BGRX8888, whitePixel);
-				patchedWhite_ = true;
+				textures_.Get(updateTexture_).Update2D(0, {{1, 1}, {1, 1}}, IMAGE_FORMAT_BGRX8888, whitePixel);
+				updatedTexture_ = true;
 			}
 			materials_[panel].Apply(drawState_);
 			const sourcevk::GraphicsDrawState draw{
@@ -293,8 +333,8 @@ private:
 	sourcevk::DynamicMaterialState drawState_;
 	IMesh *mesh_ = nullptr;
 	sourcevk::VulkanTextureRegistry textures_;
-	ShaderAPITextureHandle_t white_ = INVALID_SHADERAPI_TEXTURE_HANDLE;
-	bool patchedWhite_ = false;
+	ShaderAPITextureHandle_t updateTexture_ = INVALID_SHADERAPI_TEXTURE_HANDLE;
+	bool updatedTexture_ = false;
 	ShaderHandles shaders_;
 	sourcevk::VulkanGraphicsPipelines pipelines_;
 	VkCommandBuffer commands_ = VK_NULL_HANDLE;
@@ -311,7 +351,7 @@ struct SdlVideo
 	~SdlVideo() { SDL_Quit(); }
 };
 
-void Run(bool headless, bool offscreen, bool sharedUnlit, std::atomic_uint *validationErrors, unsigned frameLimit,
+void Run(bool headless, bool offscreen, SmokeShader shader, std::atomic_uint *validationErrors, unsigned frameLimit,
 	const std::string &vtfPath, const std::string &cachePath)
 {
 	SdlVideo video(headless);
@@ -367,7 +407,7 @@ void Run(bool headless, bool offscreen, bool sharedUnlit, std::atomic_uint *vali
 		std::printf("Vulkan pipeline cache: %s\n", loaded ? "loaded" : "empty");
 	}
 
-	TriangleRenderer renderer(internal.Device(), *apiDevice, *apiShadow, shaderPath.get(), vtfPath, sharedUnlit);
+	TriangleRenderer renderer(internal.Device(), *apiDevice, *apiShadow, shaderPath.get(), vtfPath, shader);
 
 	const auto target = offscreen ? sourcevk::VulkanDevice::FrameTarget::Offscreen
 		: sourcevk::VulkanDevice::FrameTarget::BackBuffer;
@@ -404,9 +444,11 @@ void Run(bool headless, bool offscreen, bool sharedUnlit, std::atomic_uint *vali
 		else
 			SDL_Delay(16);
 	}
+	const char *shaderLabel = shader == SmokeShader::Lightmapped ? "LightmappedGeneric"
+		: shader == SmokeShader::SharedUnlit ? "shared UnlitGeneric" : "legacy UnlitGeneric";
 	std::printf("Submitted %u Vulkan frames using %zu graphics pipelines (%s, %s)\n", frames,
 		renderer.PipelineCount(), offscreen ? "offscreen copy" : "direct back buffer",
-		sharedUnlit ? "shared UnlitGeneric shaders" : "legacy UnlitGeneric shaders");
+		shaderLabel);
 }
 } // namespace
 
@@ -417,7 +459,7 @@ int main(int argc, char **argv)
 		bool validation = false;
 		bool headless = false;
 		bool offscreen = false;
-		bool sharedUnlit = false;
+		SmokeShader shader = SmokeShader::LegacyUnlit;
 		unsigned frames = 0;
 		std::string vtfPath;
 		std::string cachePath;
@@ -430,7 +472,9 @@ int main(int argc, char **argv)
 			else if (std::strcmp(argv[i], "--offscreen") == 0)
 				offscreen = true;
 			else if (std::strcmp(argv[i], "--shared-unlit") == 0)
-				sharedUnlit = true;
+				shader = SmokeShader::SharedUnlit;
+			else if (std::strcmp(argv[i], "--lightmapped") == 0)
+				shader = SmokeShader::Lightmapped;
 			else if (std::strcmp(argv[i], "--pipeline-cache") == 0 && i + 1 < argc)
 				cachePath = argv[++i];
 			else if (std::strcmp(argv[i], "--vtf") == 0 && i + 1 < argc)
@@ -444,13 +488,13 @@ int main(int argc, char **argv)
 					throw std::runtime_error("--frames requires a positive integer");
 			}
 			else
-				throw std::runtime_error("Usage: vulkan_smoke [--validate] [--headless] [--offscreen] [--shared-unlit] "
+				throw std::runtime_error("Usage: vulkan_smoke [--validate] [--headless] [--offscreen] [--shared-unlit|--lightmapped] "
 					"[--frames N] [--vtf FILE] [--pipeline-cache FILE]");
 		}
 		if (headless && frames == 0)
 			frames = 120;
 		std::atomic_uint validationErrors{0};
-		Run(headless, offscreen, sharedUnlit, validation ? &validationErrors : nullptr, frames, vtfPath, cachePath);
+		Run(headless, offscreen, shader, validation ? &validationErrors : nullptr, frames, vtfPath, cachePath);
 		if (validationErrors.load(std::memory_order_relaxed) != 0)
 			throw std::runtime_error("Vulkan Validation Layers reported errors");
 		return 0;

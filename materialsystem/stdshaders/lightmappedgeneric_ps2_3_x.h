@@ -102,8 +102,20 @@ const float4x4 g_FlashlightWorldToTexture	: register( c15 ); // through c18
 const float4 g_ShadowTweaks					: register( c19 );
 
 
+#if defined( SOURCE_VULKAN_LIGHTMAPPED_BASE )
+#if MASKEDBLENDING || BASETEXTURE2 || DETAILTEXTURE || BUMPMAP || BUMPMAP2 || CUBEMAP || ENVMAPMASK || BASEALPHAENVMAPMASK || SELFILLUM || NORMALMAPALPHAENVMAPMASK || DIFFUSEBUMPMAP || WARPLIGHTING || FANCY_BLENDING || RELIEF_MAPPING || SEAMLESS || OUTLINE || SOFTEDGES || BUMPMASK || FLASHLIGHT || LIGHTING_PREVIEW
+#error The Vulkan base lightmapped pixel shader supports the base texture and one lightmap
+#endif
+[[vk::binding(0, 0)]] Texture2D BaseTexture;
+[[vk::binding(1, 0)]] SamplerState BaseTextureSampler;
+[[vk::binding(4, 0)]] Texture2D LightmapTexture;
+[[vk::binding(5, 0)]] SamplerState LightmapSampler;
+#define LIGHTMAP_SAMPLE( uv ) LightmapTexture.Sample( LightmapSampler, uv ).rgb
+#else
 sampler BaseTextureSampler		: register( s0 );
 sampler LightmapSampler			: register( s1 );
+#define LIGHTMAP_SAMPLE( uv ) LightMapSample( LightmapSampler, uv )
+#endif
 sampler EnvmapSampler			: register( s2 );
 #if FANCY_BLENDING
 sampler BlendModulationSampler	: register( s3 );
@@ -182,7 +194,9 @@ struct PS_INPUT
 #endif
 };
 
-#if LIGHTING_PREVIEW == 2
+#if defined( SOURCE_VULKAN_LIGHTMAPPED_BASE )
+HALF4 LightmappedBasePixel( PS_INPUT i )
+#elif LIGHTING_PREVIEW == 2
 LPREVIEW_PS_OUT main( PS_INPUT i ) : COLOR
 #else
 HALF4 main( PS_INPUT i ) : COLOR
@@ -211,8 +225,12 @@ HALF4 main( PS_INPUT i ) : COLOR
 	baseTexCoords.xy = i.baseTexCoord.xy;
 #endif
 
+#if defined( SOURCE_VULKAN_LIGHTMAPPED_BASE )
+	baseColor = BaseTexture.Sample( BaseTextureSampler, baseTexCoords.xy );
+#else
 	GetBaseTextureAndNormal( BaseTextureSampler, BaseTextureSampler2, BumpmapSampler, bBaseTexture2, bBumpmap || bNormalMapAlphaEnvmapMask, 
 		baseTexCoords, i.vertexColor.rgb, baseColor, baseColor2, vNormal );
+#endif
 
 #if BUMPMAP == 1	// not ssbump
 	vNormal.xyz = vNormal.xyz * 2.0f - 1.0f;					// make signed if we're not ssbump
@@ -230,14 +248,14 @@ HALF4 main( PS_INPUT i ) : COLOR
 		ComputeBumpedLightmapCoordinates( i.lightmapTexCoord1And2, i.lightmapTexCoord3.xy,
 			bumpCoord1, bumpCoord2, bumpCoord3 );
 		
-		lightmapColor1 = LightMapSample( LightmapSampler, bumpCoord1 );
-		lightmapColor2 = LightMapSample( LightmapSampler, bumpCoord2 );
-		lightmapColor3 = LightMapSample( LightmapSampler, bumpCoord3 );
+		lightmapColor1 = LIGHTMAP_SAMPLE( bumpCoord1 );
+		lightmapColor2 = LIGHTMAP_SAMPLE( bumpCoord2 );
+		lightmapColor3 = LIGHTMAP_SAMPLE( bumpCoord3 );
 	}
 	else
 	{
 		HALF2 bumpCoord1 = ComputeLightmapCoordinates( i.lightmapTexCoord1And2, i.lightmapTexCoord3.xy );
-		lightmapColor1 = LightMapSample( LightmapSampler, bumpCoord1 );
+		lightmapColor1 = LIGHTMAP_SAMPLE( bumpCoord1 );
 	}
 #endif
 
@@ -398,7 +416,7 @@ HALF4 main( PS_INPUT i ) : COLOR
 		specularFactor *= vNormal.a;
 	}
 
-#if ( BUMPMAP2 == 0 )
+#if ( BUMPMAP2 == 0 ) && !defined( SOURCE_VULKAN_LIGHTMAPPED_BASE )
 	if( bEnvmapMask )
 	{
 		specularFactor *= tex2D( EnvmapMaskSampler, envmapMaskTexCoord ).xyz;	
@@ -580,4 +598,23 @@ HALF4 main( PS_INPUT i ) : COLOR
 
 #endif
 }
- 
+
+#if defined( SOURCE_VULKAN_LIGHTMAPPED_BASE )
+struct VulkanLightmappedVaryings
+{
+	[[vk::location(0)]] float2 baseTexCoord : TEXCOORD0;
+	[[vk::location(1)]] centroid float4 lightmapTexCoord : TEXCOORD2;
+	[[vk::location(2)]] float4 color : COLOR0;
+	[[vk::location(3)]] float4 worldPos_projPosZ : TEXCOORD4;
+};
+
+float4 main( VulkanLightmappedVaryings varying ) : SV_Target0
+{
+	PS_INPUT input = ( PS_INPUT )0;
+	input.baseTexCoord = varying.baseTexCoord;
+	input.lightmapTexCoord1And2 = varying.lightmapTexCoord;
+	input.vertexColor = varying.color;
+	input.worldPos_projPosZ = varying.worldPos_projPosZ;
+	return LightmappedBasePixel( input );
+}
+#endif
