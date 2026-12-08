@@ -96,9 +96,9 @@ const HALF3 g_FlashlightPos						: register( c23 );
 const float4x4 g_FlashlightWorldToTexture		: register( c24 ); // through c27
 
 
-#if defined( SOURCE_VULKAN_SHARED_UNLIT_BASE )
-#if DETAILTEXTURE || CUBEMAP || DIFFUSELIGHTING || ENVMAPMASK || BASEALPHAENVMAPMASK || SELFILLUM || SELFILLUM_ENVMAPMASK_ALPHA || FLASHLIGHT || DISTANCEALPHA || DEPTHBLEND || LIGHTING_PREVIEW || SEAMLESS_BASE || SEAMLESS_DETAIL
-#error The Vulkan base unlit pixel shader supports the base texture and vertex color
+#if defined( SOURCE_VULKAN_SHARED_BASE )
+#if DETAILTEXTURE || CUBEMAP || ENVMAPMASK || BASEALPHAENVMAPMASK || SELFILLUM || SELFILLUM_ENVMAPMASK_ALPHA || FLASHLIGHT || DISTANCEALPHA || DEPTHBLEND || LIGHTING_PREVIEW || SEAMLESS_BASE || SEAMLESS_DETAIL
+#error The Vulkan base pixel shader supports the base texture, vertex color and diffuse lighting
 #endif
 [[vk::binding(0, 0)]] Texture2D BaseTexture;
 [[vk::binding(1, 0)]] SamplerState BaseTextureSampler;
@@ -220,8 +220,8 @@ float4 FinalOutputConst( const float4 vShaderColor, float pixelFogFactor, float 
 }
 
 
-#if defined( SOURCE_VULKAN_SHARED_UNLIT_BASE )
-float4 UnlitBasePixel( PS_INPUT i )
+#if defined( SOURCE_VULKAN_SHARED_BASE )
+float4 BaseMaterialPixel( PS_INPUT i )
 #elif LIGHTING_PREVIEW == 2
 LPREVIEW_PS_OUT main( PS_INPUT i ) : COLOR
 #else
@@ -331,7 +331,7 @@ float4 main( PS_INPUT i ) : COLOR
 
 	float3 specularFactor = 1.0f;
 	float4 envmapMaskTexel;
-#if !defined( SOURCE_VULKAN_SHARED_UNLIT_BASE )
+#if !defined( SOURCE_VULKAN_SHARED_BASE )
 	if( bEnvmapMask )
 	{
 		envmapMaskTexel = tex2D( EnvmapMaskSampler, i.baseTexCoord.xy );
@@ -369,7 +369,7 @@ float4 main( PS_INPUT i ) : COLOR
 	}
 
 
-#if !defined( SOURCE_VULKAN_SHARED_UNLIT_BASE )
+#if !defined( SOURCE_VULKAN_SHARED_BASE )
 	if( bFlashlight )
 	{
 		int nShadowSampleLevel = 0;
@@ -428,7 +428,7 @@ float4 main( PS_INPUT i ) : COLOR
 		HALF3 selfIllumComponent = g_SelfIllumTint * albedo;
 		half Adj_Alpha=8*envmapMaskTexel.a;
 		diffuseComponent=( max( 0, 1-Adj_Alpha ) * diffuseComponent) + Adj_Alpha * selfIllumComponent;
-	#elif !defined( SOURCE_VULKAN_SHARED_UNLIT_BASE )
+	#elif !defined( SOURCE_VULKAN_SHARED_BASE )
 		if ( bSelfIllum )
 		{
 			float3 vSelfIllumMask = tex2D( SelfIllumMaskSampler, i.baseTexCoord.xy );
@@ -437,7 +437,7 @@ float4 main( PS_INPUT i ) : COLOR
 		}
 	#endif
 
-#if !defined( SOURCE_VULKAN_SHARED_UNLIT_BASE )
+#if !defined( SOURCE_VULKAN_SHARED_BASE )
 	if( bCubemap )
 	{
 #if CUBEMAP_SPHERE_LEGACY
@@ -500,8 +500,8 @@ float4 main( PS_INPUT i ) : COLOR
 #endif
 }
 
-#if defined( SOURCE_VULKAN_SHARED_UNLIT_BASE )
-struct VulkanUnlitVaryings
+#if defined( SOURCE_VULKAN_SHARED_BASE )
+struct VulkanBaseVaryings
 {
 	[[vk::location(0)]] float2 baseTexCoord : TEXCOORD0;
 	[[vk::location(1)]] float4 color : TEXCOORD2;
@@ -509,13 +509,13 @@ struct VulkanUnlitVaryings
 	[[vk::location(3)]] float4 worldPos_projPosZ : TEXCOORD7;
 };
 
-float4 main( VulkanUnlitVaryings varying ) : SV_Target0
+float4 main( VulkanBaseVaryings varying ) : SV_Target0
 {
 	PS_INPUT input = ( PS_INPUT )0;
 	input.baseTexCoord = varying.baseTexCoord;
 	input.color = varying.color;
 	input.projPos = varying.projPos;
 	input.worldPos_projPosZ = varying.worldPos_projPosZ;
-	return UnlitBasePixel( input );
+	return BaseMaterialPixel( input );
 }
 #endif

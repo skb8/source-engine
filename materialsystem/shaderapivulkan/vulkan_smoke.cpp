@@ -25,22 +25,25 @@ namespace
 {
 constexpr unsigned int vertexFlags = VERTEX_POSITION | VERTEX_COLOR;
 
-enum class SmokeShader { LegacyUnlit, SharedUnlit, Lightmapped };
+enum class SmokeShader { LegacyUnlit, SharedUnlit, Lightmapped, VertexLit };
 
-void BuildTriangle(IMesh &mesh, bool lightmapped)
+void BuildTriangle(IMesh &mesh, SmokeShader shader)
 {
 	constexpr float positions[][3] = {{0.0f, -0.65f, 0.5f}, {0.65f, 0.55f, 0.5f}, {-0.65f, 0.55f, 0.5f}};
 	constexpr float texCoords[][2] = {{0.5f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
 	constexpr unsigned char colors[][4] = {{255, 26, 13, 255}, {13, 255, 26, 255}, {26, 13, 255, 255}};
+	constexpr float normals[][3] = {{0.0f, 0.0f, 1.0f}, {0.8f, 0.0f, 0.6f}, {0.0f, 0.8f, 0.6f}};
 	CMeshBuilder builder;
 	builder.Begin(&mesh, MATERIAL_TRIANGLES, 3, 3);
 	for (uint16_t i = 0; i < 3; ++i)
 	{
 		builder.Position3fv(positions[i]);
-		if (!lightmapped)
+		if (shader == SmokeShader::VertexLit)
+			builder.Normal3fv(normals[i]);
+		else if (shader != SmokeShader::Lightmapped)
 			builder.Color4ubv(colors[i]);
 		builder.TexCoord2fv(0, texCoords[i]);
-		if (lightmapped)
+		if (shader == SmokeShader::Lightmapped)
 			builder.TexCoord2f(1, 0.125f + texCoords[i][0] * 0.75f, 0.125f + texCoords[i][1] * 0.75f);
 		builder.AdvanceVertex();
 		builder.Index(i);
@@ -53,8 +56,12 @@ void SetTriangleShadow(IShaderShadow &api, bool textured, SmokeShader shader)
 {
 	api.SetDefaultState();
 	const bool lightmapped = textured && shader == SmokeShader::Lightmapped;
-	const bool vertexColor = textured && !lightmapped;
-	api.VertexShaderVertexFormat(vertexColor ? vertexFlags : VERTEX_POSITION, lightmapped ? 2 : 1, nullptr, 0);
+	const bool vertexLit = textured && shader == SmokeShader::VertexLit;
+	const bool vertexColor = textured && !lightmapped && !vertexLit;
+	unsigned int formatFlags = vertexColor ? vertexFlags : VERTEX_POSITION;
+	if (vertexLit)
+		formatFlags |= VERTEX_NORMAL;
+	api.VertexShaderVertexFormat(formatFlags, lightmapped ? 2 : 1, nullptr, 0);
 	if (lightmapped)
 	{
 		api.SetVertexShader("lightmappedgeneric_vs20", 0);
@@ -65,7 +72,7 @@ void SetTriangleShadow(IShaderShadow &api, bool textured, SmokeShader shader)
 	else if (shader != SmokeShader::LegacyUnlit)
 	{
 		api.SetVertexShader("vertexlit_and_unlit_generic_vs20", vertexColor ? 192 : 0);
-		api.SetPixelShader("vertexlit_and_unlit_generic_ps20b", vertexColor ? 384 : 0);
+		api.SetPixelShader("vertexlit_and_unlit_generic_ps20b", vertexLit ? 24 : (vertexColor ? 384 : 0));
 	}
 	else
 	{
@@ -130,6 +137,7 @@ ShaderAPITextureHandle_t UploadVtf(sourcevk::VulkanTextureRegistry &textures, co
 sourcevk::VulkanMaterialCommands MakeTriangleCommands(bool textured, SmokeShader shader, ShaderAPITextureHandle_t baseTexture)
 {
 	const bool lightmapped = textured && shader == SmokeShader::Lightmapped;
+	const bool vertexLit = textured && shader == SmokeShader::VertexLit;
 	CCommandBufferBuilder<CFixedCommandStorageBuffer<256>> common;
 	constexpr float viewProjection[] = {
 		1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1
@@ -142,9 +150,9 @@ sourcevk::VulkanMaterialCommands MakeTriangleCommands(bool textured, SmokeShader
 	common.SetVertexShaderConstant(58, model, 3);
 	common.End();
 
-	CCommandBufferBuilder<CFixedCommandStorageBuffer<192>> draw;
+	CCommandBufferBuilder<CFixedCommandStorageBuffer<256>> draw;
 	draw.Call(common.Base());
-	draw.SetVertexShaderIndex(0);
+	draw.SetVertexShaderIndex(vertexLit ? 2 : 0);
 	draw.SetPixelShaderIndex(0);
 	if (lightmapped)
 	{
@@ -155,6 +163,15 @@ sourcevk::VulkanMaterialCommands MakeTriangleCommands(bool textured, SmokeShader
 	}
 	else if (shader != SmokeShader::LegacyUnlit)
 	{
+		if (vertexLit)
+		{
+			constexpr float ambientCube[] = {
+				1.0f, 0.3f, 0.2f, 0, 0.1f, 0.1f, 0.1f, 0,
+				0.2f, 1.0f, 0.3f, 0, 0.1f, 0.1f, 0.1f, 0,
+				0.3f, 0.3f, 0.9f, 0, 0.1f, 0.1f, 0.1f, 0
+			};
+			draw.SetVertexShaderConstant(21, ambientCube, 6);
+		}
 		if (textured)
 			draw.SetPixelShaderConstant4(1, 1, 1, 1, 1);
 		else
@@ -227,7 +244,7 @@ public:
 		}
 
 		mesh_ = apiDevice_.CreateStaticMesh(shadows_[0].vertexFormat, "Vulkan smoke");
-		BuildTriangle(*mesh_, lightmapped);
+		BuildTriangle(*mesh_, shader);
 		engineDevice_.SetDrawCallback([this](sourcevk::VulkanMesh &mesh, const CPrimList *ranges, int count)
 		{
 			if (!frame_)
@@ -384,8 +401,14 @@ void Run(bool headless, bool offscreen, SmokeShader shader, std::atomic_uint *va
 		else
 			SDL_Delay(16);
 	}
-	const char *shaderLabel = shader == SmokeShader::Lightmapped ? "LightmappedGeneric"
-		: shader == SmokeShader::SharedUnlit ? "shared UnlitGeneric" : "legacy UnlitGeneric";
+	const char *shaderLabel = "legacy UnlitGeneric";
+	switch (shader)
+	{
+	case SmokeShader::LegacyUnlit: break;
+	case SmokeShader::SharedUnlit: shaderLabel = "shared UnlitGeneric"; break;
+	case SmokeShader::Lightmapped: shaderLabel = "LightmappedGeneric"; break;
+	case SmokeShader::VertexLit: shaderLabel = "VertexLitGeneric"; break;
+	}
 	std::printf("Submitted %u Vulkan frames using %zu graphics pipelines (%s, %s)\n", frames,
 		renderer.PipelineCount(), offscreen ? "offscreen copy" : "direct back buffer",
 		shaderLabel);
@@ -415,6 +438,8 @@ int main(int argc, char **argv)
 				shader = SmokeShader::SharedUnlit;
 			else if (std::strcmp(argv[i], "--lightmapped") == 0)
 				shader = SmokeShader::Lightmapped;
+			else if (std::strcmp(argv[i], "--vertexlit") == 0)
+				shader = SmokeShader::VertexLit;
 			else if (std::strcmp(argv[i], "--pipeline-cache") == 0 && i + 1 < argc)
 				cachePath = argv[++i];
 			else if (std::strcmp(argv[i], "--vtf") == 0 && i + 1 < argc)
@@ -428,7 +453,8 @@ int main(int argc, char **argv)
 					throw std::runtime_error("--frames requires a positive integer");
 			}
 			else
-				throw std::runtime_error("Usage: vulkan_smoke [--validate] [--headless] [--offscreen] [--shared-unlit|--lightmapped] "
+				throw std::runtime_error("Usage: vulkan_smoke [--validate] [--headless] [--offscreen] "
+					"[--shared-unlit|--lightmapped|--vertexlit] "
 					"[--frames N] [--vtf FILE] [--pipeline-cache FILE]");
 		}
 		if (headless && frames == 0)

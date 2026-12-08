@@ -50,27 +50,26 @@ def compile_smoke_shaders(self):
 		('unlitgeneric_ps20b.0.0', 'ps_6_0', 'unlitgeneric_ps2x.fxc', ['common_ps_fxc.h'],
 			['-DSOURCE_VULKAN=1', '-DSHADER_MODEL_PS_2_B=1', '-DCONVERT_TO_SRGB=0']),
 	]
-	# All Source combos except VERTEXCOLOR use their zero value in these base variants.
-	shared_base = ['-DSOURCE_VULKAN_SHARED_UNLIT_BASE=1', '-DLIGHTING_PREVIEW=0', '-HV', '2016']
+	shared_base = ['-DSOURCE_VULKAN_SHARED_BASE=1', '-DLIGHTING_PREVIEW=0', '-HV', '2016']
 	shared_vs = ['CUBEMAP', 'HALFLAMBERT', 'FLASHLIGHT', 'SEAMLESS_BASE', 'SEAMLESS_DETAIL', 'SEPARATE_DETAIL_UVS',
-		'USE_STATIC_CONTROL_FLOW', 'DONT_GAMMA_CONVERT_VERTEX_COLOR', 'COMPRESSED_VERTS', 'DYNAMIC_LIGHT',
+		'USE_STATIC_CONTROL_FLOW', 'DONT_GAMMA_CONVERT_VERTEX_COLOR', 'COMPRESSED_VERTS',
 		'STATIC_LIGHT', 'DOWATERFOG', 'SKINNING', 'NUM_LIGHTS']
-	shared_ps = ['DETAILTEXTURE', 'CUBEMAP', 'DIFFUSELIGHTING', 'ENVMAPMASK', 'BASEALPHAENVMAPMASK', 'SELFILLUM',
+	shared_ps = ['DETAILTEXTURE', 'CUBEMAP', 'ENVMAPMASK', 'BASEALPHAENVMAPMASK', 'SELFILLUM',
 		'FLASHLIGHT', 'SELFILLUM_ENVMAPMASK_ALPHA', 'DETAIL_BLEND_MODE', 'SEAMLESS_BASE', 'SEAMLESS_DETAIL',
 		'DISTANCEALPHA', 'DISTANCEALPHAFROMDETAIL', 'SOFT_MASK', 'OUTLINE', 'OUTER_GLOW', 'FLASHLIGHTDEPTHFILTERMODE',
 		'DEPTHBLEND', 'BLENDTINTBYBASEALPHA', 'SRGB_INPUT_ADAPTER', 'CUBEMAP_SPHERE_LEGACY', 'FLASHLIGHTSHADOWS',
 		'CONVERT_TO_SRGB']
-	for vertex_color in (0, 1):
+	for vertex_color, ambient_light in ((0, 0), (1, 0), (0, 1)):
 		defines = shared_base + ['-DVERTEXCOLOR=%d' % vertex_color]
 		shaders.extend([
-			('vertexlit_and_unlit_generic_vs20.%d.0' % (192 * vertex_color), 'vs_6_0',
+			('vertexlit_and_unlit_generic_vs20.%d.%d' % (192 * vertex_color, 2 * ambient_light), 'vs_6_0',
 				'vertexlit_and_unlit_generic_vs20.fxc', ['common_vs_fxc.h'],
-				defines + ['-DSHADER_MODEL_VS_2_0=1', '-fvk-bind-globals', '2', '0']
+				defines + ['-DSHADER_MODEL_VS_2_0=1', '-DDYNAMIC_LIGHT=%d' % ambient_light, '-fvk-bind-globals', '2', '0']
 				+ ['-D%s=0' % combo for combo in shared_vs]),
-			('vertexlit_and_unlit_generic_ps20b.%d.0' % (384 * vertex_color), 'ps_6_0',
+			('vertexlit_and_unlit_generic_ps20b.%d.0' % (384 * vertex_color + 24 * ambient_light), 'ps_6_0',
 				'vertexlit_and_unlit_generic_ps2x.fxc',
 				['common_ps_fxc.h', 'common_flashlight_fxc.h', 'common_vertexlitgeneric_dx9.h'],
-				defines + ['-DSHADER_MODEL_PS_2_B=1', '-fvk-bind-globals', '3', '0']
+				defines + ['-DSHADER_MODEL_PS_2_B=1', '-DDIFFUSELIGHTING=%d' % ambient_light, '-fvk-bind-globals', '3', '0']
 				+ ['-D%s=0' % combo for combo in shared_ps]),
 		])
 

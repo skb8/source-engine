@@ -9,7 +9,7 @@ namespace sourcevk
 {
 VertexInput DescribeVertexInput(VertexFormat_t meshFormat, VertexFormat_t shaderFormat)
 {
-	constexpr unsigned int supportedFields = VERTEX_POSITION | VERTEX_COLOR;
+	constexpr unsigned int supportedFields = VERTEX_POSITION | VERTEX_COLOR | VERTEX_NORMAL;
 	if ((shaderFormat & VERTEX_FORMAT_FIELD_MASK & ~supportedFields) || UserDataSize(shaderFormat))
 		throw std::invalid_argument("Vulkan shader requests an unsupported vertex input");
 	if (UserDataSize(meshFormat) > 4)
@@ -46,6 +46,12 @@ VertexInput DescribeVertexInput(VertexFormat_t meshFormat, VertexFormat_t shader
 #endif
 	if (shaderFormat & VERTEX_COLOR)
 		addAttribute(ColorLocation, colorFormat, desc.m_pColor, desc.m_VertexSize_Color);
+	if (shaderFormat & VERTEX_NORMAL)
+	{
+		if (meshFormat & VERTEX_FORMAT_COMPRESSED)
+			throw std::invalid_argument("Vulkan normals require an uncompressed Source mesh");
+		addAttribute(NormalLocation, VK_FORMAT_R32G32B32_SFLOAT, desc.m_pNormal, desc.m_VertexSize_Normal);
+	}
 
 	constexpr std::array<VkFormat, 4> floatFormats = {
 		VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT

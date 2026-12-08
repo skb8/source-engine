@@ -120,11 +120,11 @@ struct VS_OUTPUT
 
 };
 
-#if defined( SOURCE_VULKAN_SHARED_UNLIT_BASE )
-#if CUBEMAP || FLASHLIGHT || SEAMLESS_BASE || SEAMLESS_DETAIL || SEPARATE_DETAIL_UVS || COMPRESSED_VERTS || DYNAMIC_LIGHT || STATIC_LIGHT || SKINNING || LIGHTING_PREVIEW || MORPHING
-#error The Vulkan base unlit vertex shader requires an unskinned, unlit stream with one texture coordinate
+#if defined( SOURCE_VULKAN_SHARED_BASE )
+#if CUBEMAP || FLASHLIGHT || SEAMLESS_BASE || SEAMLESS_DETAIL || SEPARATE_DETAIL_UVS || COMPRESSED_VERTS || NUM_LIGHTS || STATIC_LIGHT || SKINNING || LIGHTING_PREVIEW || MORPHING
+#error The Vulkan base vertex shader requires an unskinned stream with one texture coordinate
 #endif
-VS_OUTPUT UnlitBaseVertex( const VS_INPUT v )
+VS_OUTPUT BaseMaterialVertex( const VS_INPUT v )
 #else
 VS_OUTPUT main( const VS_INPUT v )
 #endif
@@ -253,18 +253,21 @@ VS_OUTPUT main( const VS_INPUT v )
 	return o;
 }
 
-#if defined( SOURCE_VULKAN_SHARED_UNLIT_BASE )
-// The base unlit variants have one texture coordinate and no flex, lighting or skinning streams.
-struct VulkanUnlitVertex
+#if defined( SOURCE_VULKAN_SHARED_BASE )
+// The base variants have one texture coordinate and use normals for ambient lighting.
+struct VulkanBaseVertex
 {
 	[[vk::location(0)]] float4 position : POSITION;
 #if VERTEXCOLOR
 	[[vk::location(1)]] float4 color : COLOR0;
 #endif
 	[[vk::location(2)]] float4 texCoord : TEXCOORD0;
+#if DYNAMIC_LIGHT
+	[[vk::location(10)]] float3 normal : NORMAL;
+#endif
 };
 
-struct VulkanUnlitVaryings
+struct VulkanBaseVaryings
 {
 	float4 position : SV_Position;
 	[[vk::location(0)]] float2 baseTexCoord : TEXCOORD0;
@@ -273,17 +276,20 @@ struct VulkanUnlitVaryings
 	[[vk::location(3)]] float4 worldPos_projPosZ : TEXCOORD7;
 };
 
-VulkanUnlitVaryings main( VulkanUnlitVertex vertex )
+VulkanBaseVaryings main( VulkanBaseVertex vertex )
 {
 	VS_INPUT input = ( VS_INPUT )0;
 	input.vPos = vertex.position;
 	input.vTexCoord0 = vertex.texCoord;
+#if DYNAMIC_LIGHT
+	input.vNormal = float4( vertex.normal, 0 );
+#endif
 #if VERTEXCOLOR
 	input.vColor = vertex.color;
 #endif
 
-	const VS_OUTPUT legacy = UnlitBaseVertex( input );
-	VulkanUnlitVaryings output;
+	const VS_OUTPUT legacy = BaseMaterialVertex( input );
+	VulkanBaseVaryings output;
 	output.position = legacy.projPos;
 	output.baseTexCoord = legacy.baseTexCoord;
 	output.color = legacy.color;

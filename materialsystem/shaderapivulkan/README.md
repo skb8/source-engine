@@ -16,6 +16,8 @@ Waf uses DXC to precompile base variants of the legacy unlit shaders and the sha
 
 Pass `--lightmapped` to exercise the base `LightmappedGeneric` pair with the original VS 2.0 and PS 2.b combo indices. It uses separate base and lightmap coordinates, binds the lightmap through `TEXTURE_LIGHTMAP` in sampler 1, and samples a procedural LDR lightmap whose region changes between draws. The second viewport shows the shared `UnlitGeneric` path.
 
+Pass `--vertexlit` to exercise the shared `VertexLitGeneric` shader pair with uncompressed normals and ambient-cube lighting. The vertex shader reads the original six ambient cube registers, uses dynamic combo 2, and passes its diffuse lighting to pixel static combo 24.
+
 For a machine without a display, add `--headless` and use a driver that supports `VK_EXT_headless_surface`. The headless run releases the swapchain and changes the drawable size and VSync preference halfway through. Pass `--vtf /path/to/texture.vtf` to exercise a 2D game texture in the same draw. With `--validate`, the application enables synchronization validation and returns a failing status if the validation layer reports an error.
 
 ## Engine audit
@@ -50,4 +52,4 @@ The Vulkan material pass consumes a shadow snapshot, dynamic material state and 
 
 Pass `--pipeline-cache /path/to/cache.vk` to persist driver pipeline data across launches. Load checks the vendor, device and driver cache UUID. Saving replaces the file atomically. [Khronos pipeline cache header](https://docs.vulkan.org/refpages/latest/refpages/source/VkPipelineCacheHeaderVersionOne.html) The device accepts precompiled SPIR-V and supports runtime compilation of Shader Model 6 HLSL through DXC. The current mode path supports one surface and a single sample per pixel.
 
-Launching the game still requires `IShaderAPI` to connect the engine's material passes to the Vulkan pass, the launcher’s SDL window handoff, material render targets, and more Vulkan shader variants. The smoke application covers unskinned base-texture draws with optional vertex color and unbumped LDR lightmapping.
+Launching the game still requires `IShaderAPI` to connect the engine's material passes to the Vulkan pass, the launcher’s SDL window handoff, material render targets, and more Vulkan shader variants. The smoke application covers unskinned base-texture draws with optional vertex color, unbumped LDR lightmapping, and vertex lighting from an ambient cube.

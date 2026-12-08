@@ -13,6 +13,7 @@ namespace sourcevk
 constexpr uint32_t PositionLocation = 0;
 constexpr uint32_t ColorLocation = 1;
 constexpr uint32_t TexCoordLocation = 2;
+constexpr uint32_t NormalLocation = TexCoordLocation + VERTEX_MAX_TEXTURE_COORDINATES;
 
 struct VertexInput
 {
