@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 struct SDL_Window;
@@ -52,6 +53,7 @@ public:
 	bool BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue &clear, Frame &frame);
 	void Present();
 	void WaitIdle();
+	bool ConfigurePipelineCacheFile(const std::string &path);
 	void Retain(std::shared_ptr<void> resource);
 	UniformSlice UploadUniforms(const void *data, size_t size);
 
@@ -100,6 +102,7 @@ private:
 	void SelectPhysicalDevice(const AdapterId *adapter);
 	void CreateDevice();
 	void CreateFrameSlots();
+	void SavePipelineCacheFile() const noexcept;
 	bool UpdateSwapchain(VkExtent2D drawableExtent);
 	VkResult WaitForPresentation() const;
 	void CreateDepthStencil(DepthStencil &attachment, VkExtent2D extent);
@@ -119,6 +122,7 @@ private:
 	VkQueue presentQueue_ = VK_NULL_HANDLE;
 	VmaAllocator allocator_ = VK_NULL_HANDLE;
 	VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
+	std::string pipelineCachePath_;
 	VkSemaphore timeline_ = VK_NULL_HANDLE;
 	uint64_t lastSubmission_ = 0;
 	std::array<FrameSlot, FramesInFlight> slots_;

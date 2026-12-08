@@ -234,6 +234,7 @@ VulkanDevice::~VulkanDevice()
 			vkDestroyCommandPool(device_, slot.pool, nullptr);
 		}
 		vkDestroySemaphore(device_, timeline_, nullptr);
+		SavePipelineCacheFile();
 		vkDestroyPipelineCache(device_, pipelineCache_, nullptr);
 		if (allocator_)
 			vmaDestroyAllocator(allocator_);

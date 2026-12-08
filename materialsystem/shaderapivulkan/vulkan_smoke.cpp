@@ -1,12 +1,14 @@
 #include "vulkanshaderdevice.h"
 #include "vulkanshadow.h"
-#include "vulkanvertex.h"
+#include "vulkanmaterialcommands.h"
+#include "vulkanpipelines.h"
 #include "vulkantexture.h"
 
 #include <SDL.h>
 #include <SDL_vulkan.h>
 
 #include "vtf/vtf.h"
+#include "../stdshaders/commandbuilder.h"
 
 #include <algorithm>
 #include <charconv>
@@ -44,17 +46,22 @@ void BuildTriangle(IMesh &mesh)
 	builder.End();
 }
 
-void SetTriangleShadow(IShaderShadow &api)
+void SetTriangleShadow(IShaderShadow &api, bool vertexColor)
 {
 	api.SetDefaultState();
-	api.VertexShaderVertexFormat(vertexFlags, 1, nullptr, 0);
-	api.SetVertexShader("unlitgeneric_vs20", 8);
+	api.VertexShaderVertexFormat(vertexColor ? vertexFlags : VERTEX_POSITION, 1, nullptr, 0);
+	api.SetVertexShader("unlitgeneric_vs20", vertexColor ? 8 : 0);
 	api.SetPixelShader("unlitgeneric_ps20b", 0);
 	api.EnableTexture(SHADER_SAMPLER0, true);
 	api.EnableSRGBRead(SHADER_SAMPLER0, true);
 	api.EnableCulling(false);
 	api.EnableAlphaWrites(true);
 	api.EnableSRGBWrite(true);
+	if (!vertexColor)
+	{
+		api.EnableBlending(true);
+		api.BlendFunc(SHADER_BLEND_SRC_ALPHA, SHADER_BLEND_ONE_MINUS_SRC_ALPHA);
+	}
 }
 
 void UploadCheckerboard(sourcevk::VulkanTexture &texture, bool srgb)
@@ -99,21 +106,47 @@ void UploadVtf(sourcevk::VulkanTexture &texture, const std::string &path, bool s
 	std::printf("VTF loaded: %dx%d, %d mip levels\n", vtf->Width(), vtf->Height(), vtf->MipCount());
 }
 
-using VertexRegisters = std::array<std::array<float, 4>, 256>;
+constexpr ShaderAPITextureHandle_t BaseTextureHandle = 1;
 
-VertexRegisters MakeVertexRegisters(float modulation)
+sourcevk::VulkanMaterialCommands MakeTriangleCommands(bool vertexColor)
 {
-	VertexRegisters registers{};
-	for (unsigned int i = 0; i < 4; ++i)
-		registers[8 + i][i] = 1.0f; // cViewProj
-	registers[47] = {1, modulation, modulation, 1}; // cModulationColor
-	registers[48] = {1, 0, 0, 0}; // cBaseTextureTransform
-	registers[49] = {0, 1, 0, 0};
-	registers[54][0] = 1.0f; // g_vVertexColor
-	for (unsigned int i = 0; i < 3; ++i)
-		registers[58 + i][i] = 1.0f; // cModel[0]
+	CCommandBufferBuilder<CFixedCommandStorageBuffer<256>> common;
+	constexpr float viewProjection[] = {
+		1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1
+	};
+	constexpr float textureTransform[] = {1, 0, 0, 0, 0, 1, 0, 0};
+	constexpr float model[] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+	common.SetVertexShaderConstant(8, viewProjection, 4);
+	common.SetVertexShaderConstant(48, textureTransform, 2);
+	common.SetVertexShaderConstant(58, model, 3);
+	common.End();
 
-	return registers;
+	CCommandBufferBuilder<CFixedCommandStorageBuffer<128>> draw;
+	draw.Call(common.Base());
+	draw.SetVertexShaderIndex(0);
+	draw.SetPixelShaderIndex(0);
+	if (vertexColor)
+	{
+		draw.SetVertexShaderConstant4(47, 1, 1, 1, 1);
+		draw.SetVertexShaderConstant4(54, 1, 0, 0, 0);
+		draw.BindTexture(SHADER_SAMPLER0, BaseTextureHandle);
+	}
+	else
+	{
+		draw.SetVertexShaderConstant4(47, 1, 0.65f, 0.65f, 0.85f);
+		draw.BindStandardTexture(SHADER_SAMPLER0, TEXTURE_WHITE);
+	}
+	draw.End();
+	return sourcevk::VulkanMaterialCommands::Compile({draw.Base(), draw.Size()}, {{common.Base(), common.Size()}});
+}
+
+void UploadWhite(sourcevk::VulkanTexture &texture)
+{
+	std::unique_ptr<IVTFTexture, decltype(&DestroyVTFTexture)> vtf(CreateVTFTexture(), DestroyVTFTexture);
+	if (!vtf->Init(1, 1, 1, IMAGE_FORMAT_RGBA8888, TEXTUREFLAGS_POINTSAMPLE, 1))
+		throw std::runtime_error("Cannot initialize the standard white texture");
+	std::fill_n(vtf->ImageData(0, 0, 0), 4, 255);
+	texture.Upload2D(*vtf, 0, true);
 }
 
 struct DrawDescriptors
@@ -121,7 +154,14 @@ struct DrawDescriptors
 	VkDevice device;
 	VkDescriptorSetLayout layout = VK_NULL_HANDLE;
 	VkDescriptorPool pool = VK_NULL_HANDLE;
-	std::array<std::pair<VkBuffer, VkDescriptorSet>, sourcevk::VulkanDevice::FramesInFlight> sets{};
+	struct Entry
+	{
+		VkBuffer uniforms = VK_NULL_HANDLE;
+		VkImageView view = VK_NULL_HANDLE;
+		VkSampler sampler = VK_NULL_HANDLE;
+		VkDescriptorSet descriptors = VK_NULL_HANDLE;
+	};
+	std::array<Entry, sourcevk::VulkanDevice::FramesInFlight * 2> sets{};
 
 	~DrawDescriptors()
 	{
@@ -141,7 +181,7 @@ struct DrawDescriptors
 		layoutInfo.pBindings = bindings;
 		Check(vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &layout), "vkCreateDescriptorSetLayout");
 
-		constexpr uint32_t count = sourcevk::VulkanDevice::FramesInFlight;
+		const uint32_t count = static_cast<uint32_t>(sets.size());
 		const VkDescriptorPoolSize sizes[] = {
 			{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, count}, {VK_DESCRIPTOR_TYPE_SAMPLER, count},
 			{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, count},
@@ -156,13 +196,15 @@ struct DrawDescriptors
 
 	VkDescriptorSet ForBuffer(const sourcevk::VulkanTexture &texture, VkBuffer vertexConstants)
 	{
-		auto slot = std::find_if(sets.begin(), sets.end(), [vertexConstants](const auto &entry)
-			{ return entry.first == vertexConstants; });
+		auto slot = std::find_if(sets.begin(), sets.end(), [&texture, vertexConstants](const Entry &entry)
+		{
+			return entry.uniforms == vertexConstants && entry.view == texture.View() && entry.sampler == texture.Sampler();
+		});
 		if (slot != sets.end())
-			return slot->second;
-		slot = std::find_if(sets.begin(), sets.end(), [](const auto &entry) { return !entry.first; });
+			return slot->descriptors;
+		slot = std::find_if(sets.begin(), sets.end(), [](const Entry &entry) { return !entry.uniforms; });
 		if (slot == sets.end())
-			throw std::logic_error("The smoke draw exceeded one uniform page per frame slot");
+			throw std::logic_error("The smoke draw exceeded its descriptor pool");
 
 		VkDescriptorSet set = VK_NULL_HANDLE;
 		VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -173,14 +215,14 @@ struct DrawDescriptors
 
 		const VkDescriptorImageInfo image{VK_NULL_HANDLE, texture.View(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 		const VkDescriptorImageInfo sampler{texture.Sampler(), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
-		const VkDescriptorBufferInfo constants{vertexConstants, 0, sizeof(VertexRegisters)};
+		const VkDescriptorBufferInfo constants{vertexConstants, 0, sizeof(sourcevk::VertexRegisters)};
 		const VkWriteDescriptorSet writes[] = {
 			{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &image, nullptr, nullptr},
 			{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER, &sampler, nullptr, nullptr},
 			{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, nullptr, &constants, nullptr},
 		};
 		vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
-		*slot = {vertexConstants, set};
+		*slot = {vertexConstants, texture.View(), texture.Sampler(), set};
 		return set;
 	}
 };
@@ -188,13 +230,14 @@ struct DrawDescriptors
 struct ShaderHandles
 {
 	IShaderDevice &device;
-	VertexShaderHandle_t vertex = VERTEX_SHADER_HANDLE_INVALID;
+	std::array<VertexShaderHandle_t, 2> vertices{};
 	PixelShaderHandle_t pixel = PIXEL_SHADER_HANDLE_INVALID;
 
 	~ShaderHandles()
 	{
 		device.DestroyPixelShader(pixel);
-		device.DestroyVertexShader(vertex);
+		for (auto vertex : vertices)
+			device.DestroyVertexShader(vertex);
 	}
 };
 
@@ -209,20 +252,29 @@ public:
 	TriangleRenderer(sourcevk::VulkanShaderDevice &engineDevice, IShaderDevice &apiDevice,
 		IShaderShadow &apiShadow, const std::string &shaderPath, const std::string &vtfPath)
 		: engineDevice_(engineDevice), device_(engineDevice.Native()), apiDevice_(apiDevice),
-		  texture_(device_), binding_{device_.Device()}, shaders_{apiDevice}
+		  texture_(device_), white_(device_), binding_{device_.Device()}, shaders_{apiDevice}, pipelines_(device_)
 	{
-		SetTriangleShadow(apiShadow);
-		shadow_ = static_cast<sourcevk::VulkanShaderShadow &>(apiShadow).State();
-		sourcevk::SpirvShaderBuffer vertex(shaderPath + ShaderFilename(shadow_.vertexShader, 0));
-		sourcevk::SpirvShaderBuffer pixel(shaderPath + ShaderFilename(shadow_.pixelShader, 0));
-		shaders_.vertex = apiDevice_.CreateVertexShader(&vertex);
+		for (unsigned int panel = 0; panel < materials_.size(); ++panel)
+		{
+			const bool vertexColor = panel == 0;
+			SetTriangleShadow(apiShadow, vertexColor);
+			shadows_[panel] = static_cast<sourcevk::VulkanShaderShadow &>(apiShadow).State();
+			materials_[panel] = MakeTriangleCommands(vertexColor);
+			materials_[panel].Apply(drawState_);
+			sourcevk::SpirvShaderBuffer vertex(shaderPath + ShaderFilename(shadows_[panel].vertexShader, drawState_.vertexCombo));
+			shaders_.vertices[panel] = apiDevice_.CreateVertexShader(&vertex);
+			if (!shaders_.vertices[panel])
+				throw std::runtime_error("Cannot create the Vulkan material vertex shader");
+		}
+		sourcevk::SpirvShaderBuffer pixel(shaderPath + ShaderFilename(shadows_[0].pixelShader, drawState_.pixelCombo));
 		shaders_.pixel = apiDevice_.CreatePixelShader(&pixel);
-		if (!shaders_.vertex || !shaders_.pixel)
-			throw std::runtime_error("Cannot create the Vulkan material shaders");
+		if (!shaders_.pixel)
+			throw std::runtime_error("Cannot create the Vulkan material pixel shader");
 
-		mesh_ = apiDevice_.CreateStaticMesh(shadow_.vertexFormat, "Vulkan smoke");
+		mesh_ = apiDevice_.CreateStaticMesh(shadows_[0].vertexFormat, "Vulkan smoke");
 		BuildTriangle(*mesh_);
-		const bool srgb = shadow_.samplers[SHADER_SAMPLER0].srgbRead;
+		UploadWhite(white_);
+		const bool srgb = shadows_[0].samplers[SHADER_SAMPLER0].srgbRead;
 		if (vtfPath.empty())
 			UploadCheckerboard(texture_, srgb);
 		else
@@ -254,25 +306,31 @@ public:
 		vkDeviceWaitIdle(device_.Device());
 		engineDevice_.SetDrawCallback({});
 		apiDevice_.DestroyStaticMesh(mesh_);
-		vkDestroyPipeline(device_.Device(), pipeline_, nullptr);
+		pipelines_.Clear();
 		vkDestroyPipelineLayout(device_.Device(), layout_, nullptr);
 	}
 
+	size_t PipelineCount() const { return pipelines_.Size(); }
+
 	void Draw(const sourcevk::VulkanDevice::Frame &frame)
 	{
-		if (colorFormat_ != frame.colorFormat)
-			CreatePipeline(frame.colorFormat, frame.depthStencilFormat);
-
 		const VkRect2D scissor{{0, 0}, frame.extent};
 		const float halfWidth = static_cast<float>(frame.extent.width) * 0.5f;
-		vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
 		vkCmdSetScissor(frame.commands, 0, 1, &scissor);
 		commands_ = frame.commands;
-		for (unsigned int panel = 0; panel < 2; ++panel)
+		for (unsigned int panel = 0; panel < materials_.size(); ++panel)
 		{
-			const auto registers = MakeVertexRegisters(panel == 0 ? 1.0f : 0.65f);
-			const auto uniforms = device_.UploadUniforms(registers.data(), sizeof(registers));
-			const VkDescriptorSet set = binding_.ForBuffer(texture_, uniforms.buffer);
+			materials_[panel].Apply(drawState_);
+			const sourcevk::GraphicsDrawState draw{
+				engineDevice_.ShaderModule(shaders_.vertices[panel]), engineDevice_.ShaderModule(shaders_.pixel),
+				mesh_->GetVertexFormat(), VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+				frame.colorFormat, frame.depthStencilFormat, VK_FRONT_FACE_CLOCKWISE
+			};
+			const VkPipeline pipeline = pipelines_.Get(layout_, draw, shadows_[panel]);
+			vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+
+			const auto uniforms = device_.UploadUniforms(drawState_.vertexConstants.data(), sizeof(drawState_.vertexConstants));
+			const VkDescriptorSet set = binding_.ForBuffer(ResolveTexture(drawState_.textures[SHADER_SAMPLER0]), uniforms.buffer);
 			vkCmdBindDescriptorSets(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set,
 				1, &uniforms.dynamicOffset);
 			const VkViewport viewport{panel * halfWidth, 0.0f, halfWidth, static_cast<float>(frame.extent.height), 0.0f, 1.0f};
@@ -283,75 +341,30 @@ public:
 	}
 
 private:
-	void CreatePipeline(VkFormat format, VkFormat depthStencilFormat)
+	const sourcevk::VulkanTexture &ResolveTexture(sourcevk::MaterialTextureBinding binding) const
 	{
-		const VkPipelineShaderStageCreateInfo stages[] = {
-			{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, engineDevice_.ShaderModule(shaders_.vertex), "main", nullptr},
-			{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, engineDevice_.ShaderModule(shaders_.pixel), "main", nullptr},
-		};
-		const auto vertexInput = sourcevk::DescribeVertexInput(shadow_.vertexFormat, shadow_.vertexFormat);
-		VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-		input.vertexBindingDescriptionCount = 1;
-		input.pVertexBindingDescriptions = &vertexInput.binding;
-		input.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertexInput.attributes.size());
-		input.pVertexAttributeDescriptions = vertexInput.attributes.data();
-		VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-		assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-		VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-		viewport.viewportCount = 1;
-		viewport.scissorCount = 1;
-		const auto rasterization = shadow_.RasterizationState(VK_FRONT_FACE_CLOCKWISE);
-		const auto depthStencil = shadow_.DepthStencilState();
-		VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-		multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-		multisample.alphaToCoverageEnable = shadow_.alphaToCoverage;
-		const auto attachment = shadow_.ColorBlendAttachment();
-		VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-		blend.attachmentCount = 1;
-		blend.pAttachments = &attachment;
-		const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-		VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-		dynamic.dynamicStateCount = 2;
-		dynamic.pDynamicStates = states;
-		VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-		rendering.colorAttachmentCount = 1;
-		rendering.pColorAttachmentFormats = &format;
-		rendering.depthAttachmentFormat = depthStencilFormat;
-		rendering.stencilAttachmentFormat = depthStencilFormat;
-
-		VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rendering};
-		info.stageCount = 2;
-		info.pStages = stages;
-		info.pVertexInputState = &input;
-		info.pInputAssemblyState = &assembly;
-		info.pViewportState = &viewport;
-		info.pRasterizationState = &rasterization;
-		info.pMultisampleState = &multisample;
-		info.pDepthStencilState = &depthStencil;
-		info.pColorBlendState = &blend;
-		info.pDynamicState = &dynamic;
-		info.layout = layout_;
-		VkPipeline replacement = VK_NULL_HANDLE;
-		Check(vkCreateGraphicsPipelines(device_.Device(), device_.PipelineCache(), 1, &info, nullptr, &replacement),
-			"vkCreateGraphicsPipelines");
-		// If the format changed, the device already retired the prior swapchain.
-		vkDestroyPipeline(device_.Device(), pipeline_, nullptr);
-		pipeline_ = replacement;
-		colorFormat_ = format;
+		using Kind = sourcevk::MaterialTextureBinding::Kind;
+		if (binding.kind == Kind::Handle && binding.id == BaseTextureHandle)
+			return texture_;
+		if (binding.kind == Kind::Standard && binding.id == TEXTURE_WHITE)
+			return white_;
+		throw std::logic_error("The smoke material references an unavailable texture");
 	}
 
 	sourcevk::VulkanShaderDevice &engineDevice_;
 	sourcevk::VulkanDevice &device_;
 	IShaderDevice &apiDevice_;
-	sourcevk::ShadowState shadow_;
+	std::array<sourcevk::ShadowState, 2> shadows_;
+	std::array<sourcevk::VulkanMaterialCommands, 2> materials_;
+	sourcevk::DynamicMaterialState drawState_;
 	IMesh *mesh_ = nullptr;
 	sourcevk::VulkanTexture texture_;
+	sourcevk::VulkanTexture white_;
 	DrawDescriptors binding_;
 	ShaderHandles shaders_;
+	sourcevk::VulkanGraphicsPipelines pipelines_;
 	VkCommandBuffer commands_ = VK_NULL_HANDLE;
 	VkPipelineLayout layout_ = VK_NULL_HANDLE;
-	VkPipeline pipeline_ = VK_NULL_HANDLE;
-	VkFormat colorFormat_ = VK_FORMAT_UNDEFINED;
 };
 
 struct SdlVideo
@@ -364,7 +377,8 @@ struct SdlVideo
 	~SdlVideo() { SDL_Quit(); }
 };
 
-void Run(bool headless, std::atomic_uint *validationErrors, unsigned frameLimit, const std::string &vtfPath)
+void Run(bool headless, std::atomic_uint *validationErrors, unsigned frameLimit,
+	const std::string &vtfPath, const std::string &cachePath)
 {
 	SdlVideo video(headless);
 	std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(nullptr, SDL_DestroyWindow);
@@ -406,6 +420,11 @@ void Run(bool headless, std::atomic_uint *validationErrors, unsigned frameLimit,
 	if (!apiDevice || !apiDevice->IsUsingGraphics() || !apiShadow)
 		throw std::runtime_error("Vulkan interfaces are unavailable after setting the mode");
 	apiDevice->SpewDriverInfo();
+	if (!cachePath.empty())
+	{
+		const bool loaded = internal.Device().Native().ConfigurePipelineCacheFile(cachePath);
+		std::printf("Vulkan pipeline cache: %s\n", loaded ? "loaded" : "empty");
+	}
 
 	TriangleRenderer renderer(internal.Device(), *apiDevice, *apiShadow, shaderPath.get(), vtfPath);
 
@@ -442,7 +461,7 @@ void Run(bool headless, std::atomic_uint *validationErrors, unsigned frameLimit,
 		else
 			SDL_Delay(16);
 	}
-	std::printf("Submitted %u Vulkan frames\n", frames);
+	std::printf("Submitted %u Vulkan frames using %zu graphics pipelines\n", frames, renderer.PipelineCount());
 }
 } // namespace
 
@@ -454,12 +473,15 @@ int main(int argc, char **argv)
 		bool headless = false;
 		unsigned frames = 0;
 		std::string vtfPath;
+		std::string cachePath;
 		for (int i = 1; i < argc; ++i)
 		{
 			if (std::strcmp(argv[i], "--validate") == 0)
 				validation = true;
 			else if (std::strcmp(argv[i], "--headless") == 0)
 				headless = true;
+			else if (std::strcmp(argv[i], "--pipeline-cache") == 0 && i + 1 < argc)
+				cachePath = argv[++i];
 			else if (std::strcmp(argv[i], "--vtf") == 0 && i + 1 < argc)
 				vtfPath = argv[++i];
 			else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
@@ -471,12 +493,12 @@ int main(int argc, char **argv)
 					throw std::runtime_error("--frames requires a positive integer");
 			}
 			else
-				throw std::runtime_error("Usage: vulkan_smoke [--validate] [--headless] [--frames N] [--vtf FILE]");
+				throw std::runtime_error("Usage: vulkan_smoke [--validate] [--headless] [--frames N] [--vtf FILE] [--pipeline-cache FILE]");
 		}
 		if (headless && frames == 0)
 			frames = 120;
 		std::atomic_uint validationErrors{0};
-		Run(headless, validation ? &validationErrors : nullptr, frames, vtfPath);
+		Run(headless, validation ? &validationErrors : nullptr, frames, vtfPath, cachePath);
 		if (validationErrors.load(std::memory_order_relaxed) != 0)
 			throw std::runtime_error("Vulkan Validation Layers reported errors");
 		return 0;
