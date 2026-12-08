@@ -67,7 +67,8 @@ def build(bld):
 		source=[
 			'vulkandevice.cpp', 'vulkanshadow.cpp', 'vulkanvertex.cpp',
 			'vulkantexture.cpp', 'vulkanupload.cpp', 'vulkanuniforms.cpp', 'vulkangeometry.cpp',
-			'vulkanshadermodule.cpp', 'vulkanshaderdevice.cpp', 'vulkanmaterialcommands.cpp', 'vulkanpipelines.cpp', 'vulkanpipelinefile.cpp',
+			'vulkanshadermodule.cpp', 'vulkanshaderdevice.cpp', 'vulkanmaterialcommands.cpp',
+			'vulkanmaterialdescriptors.cpp', 'vulkanpipelines.cpp', 'vulkanpipelinefile.cpp',
 			'vma.cpp',
 		],
 		target='shaderapivulkan',

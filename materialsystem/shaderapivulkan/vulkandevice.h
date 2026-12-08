@@ -1,7 +1,7 @@
 #ifndef SOURCE_SHADERAPIVULKAN_VULKANDEVICE_H
 #define SOURCE_SHADERAPIVULKAN_VULKANDEVICE_H
 
-#include "vulkanuniforms.h"
+#include "vulkanmaterialdescriptors.h"
 
 #include <array>
 #include <atomic>
@@ -58,6 +58,7 @@ public:
 	bool ConfigurePipelineCacheFile(const std::string &path);
 	void Retain(std::shared_ptr<void> resource);
 	UniformSlice UploadUniforms(const void *data, size_t size);
+	MaterialDescriptors PrepareMaterialDescriptors(const DynamicMaterialState &state, const MaterialTextures &textures);
 
 	bool FrameOpen() const { return frameOpen_; }
 	uint64_t FrameSubmissionValue() const { return lastSubmission_ + 1; }
@@ -68,6 +69,7 @@ public:
 	VkQueue GraphicsQueue() const { return graphicsQueue_; }
 	uint32_t GraphicsQueueFamily() const { return graphicsFamily_; }
 	VmaAllocator Allocator() const { return allocator_; }
+	VkDescriptorSetLayout MaterialDescriptorLayout() const { return materialDescriptorLayout_; }
 	VkPipelineCache PipelineCache() const { return pipelineCache_; }
 	bool SupportsBCTextures() const { return supportsBCTextures_; }
 
@@ -89,6 +91,7 @@ private:
 		Attachment offscreenColor;
 		bool offscreenUsed = false;
 		std::unique_ptr<FrameUniforms> uniforms;
+		std::unique_ptr<FrameMaterialDescriptors> materialDescriptors;
 		std::vector<std::shared_ptr<void>> resources;
 	};
 
@@ -127,6 +130,7 @@ private:
 	VkQueue graphicsQueue_ = VK_NULL_HANDLE;
 	VkQueue presentQueue_ = VK_NULL_HANDLE;
 	VmaAllocator allocator_ = VK_NULL_HANDLE;
+	VkDescriptorSetLayout materialDescriptorLayout_ = VK_NULL_HANDLE;
 	VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
 	std::string pipelineCachePath_;
 	VkSemaphore timeline_ = VK_NULL_HANDLE;

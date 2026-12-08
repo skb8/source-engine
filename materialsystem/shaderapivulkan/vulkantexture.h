@@ -16,16 +16,17 @@ public:
 	VulkanTexture &operator=(const VulkanTexture &) = delete;
 
 	// Upload all mip levels of one 2D VTF animation frame.
-	void Upload2D(IVTFTexture &texture, int frame, bool srgb);
-	VkImageView View() const { return view_; }
-	VkSampler Sampler() const { return sampler_; }
+	void Upload2D(IVTFTexture &texture, int frame);
+	VkImageView View(bool srgb) const;
+	VkSampler Sampler() const;
 
 private:
+	friend class FrameMaterialDescriptors;
+	struct Allocation;
+	std::shared_ptr<void> AllocationOwner() const;
+
 	VulkanDevice &device_;
-	VkImage image_ = VK_NULL_HANDLE;
-	VmaAllocation allocation_ = VK_NULL_HANDLE;
-	VkImageView view_ = VK_NULL_HANDLE;
-	VkSampler sampler_ = VK_NULL_HANDLE;
+	std::shared_ptr<Allocation> allocation_;
 };
 } // namespace sourcevk
 

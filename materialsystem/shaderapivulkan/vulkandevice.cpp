@@ -229,11 +229,13 @@ VulkanDevice::~VulkanDevice()
 		DestroySwapchain();
 		for (FrameSlot &slot : slots_)
 		{
+			slot.materialDescriptors.reset();
 			slot.resources.clear();
 			slot.uniforms.reset();
 			vkDestroySemaphore(device_, slot.imageAvailable, nullptr);
 			vkDestroyCommandPool(device_, slot.pool, nullptr);
 		}
+		vkDestroyDescriptorSetLayout(device_, materialDescriptorLayout_, nullptr);
 		vkDestroySemaphore(device_, timeline_, nullptr);
 		SavePipelineCacheFile();
 		vkDestroyPipelineCache(device_, pipelineCache_, nullptr);
@@ -488,6 +490,7 @@ void VulkanDevice::CreateDevice()
 
 void VulkanDevice::CreateFrameSlots()
 {
+	materialDescriptorLayout_ = CreateMaterialDescriptorLayout(device_);
 	VkSemaphoreTypeCreateInfo timelineInfo{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
 	timelineInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
 	VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &timelineInfo};
@@ -507,6 +510,7 @@ void VulkanDevice::CreateFrameSlots()
 		allocation.commandBufferCount = 1;
 		Check(vkAllocateCommandBuffers(device_, &allocation, &slot.commands), "vkAllocateCommandBuffers");
 		slot.uniforms = std::make_unique<FrameUniforms>(allocator_, properties.limits);
+		slot.materialDescriptors = std::make_unique<FrameMaterialDescriptors>(device_, materialDescriptorLayout_);
 		slot.imageAvailable = CreateBinarySemaphore(device_);
 	}
 }
@@ -743,6 +747,7 @@ bool VulkanDevice::BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue
 		Check(vkWaitSemaphores(device_, &wait, UINT64_MAX), "vkWaitSemaphores");
 	}
 
+	slot.materialDescriptors->Reset();
 	slot.resources.clear();
 	slot.uniforms->Reset();
 	const bool offscreen = target == FrameTarget::Offscreen;
@@ -946,7 +951,10 @@ void VulkanDevice::ReleaseSwapchain()
 	WaitIdle();
 	Check(WaitForPresentation(), "vkWaitForFences (release swapchain)");
 	for (FrameSlot &slot : slots_)
+	{
+		slot.materialDescriptors->Reset();
 		slot.resources.clear();
+	}
 	DestroySwapchain();
 }
 
@@ -962,6 +970,17 @@ UniformSlice VulkanDevice::UploadUniforms(const void *data, size_t size)
 	if (!frameOpen_)
 		throw std::logic_error("Uniform uploads require an open Vulkan frame");
 	return slots_[slotIndex_].uniforms->Upload(data, size);
+}
+
+MaterialDescriptors VulkanDevice::PrepareMaterialDescriptors(const DynamicMaterialState &state,
+	const MaterialTextures &textures)
+{
+	if (!frameOpen_)
+		throw std::logic_error("Material descriptors require an open Vulkan frame");
+	FrameSlot &slot = slots_[slotIndex_];
+	const auto vertex = slot.uniforms->Upload(state.vertexConstants.data(), sizeof(state.vertexConstants));
+	const auto pixel = slot.uniforms->Upload(state.pixelConstants.data(), sizeof(state.pixelConstants));
+	return {slot.materialDescriptors->Get(vertex.buffer, pixel.buffer, textures), {vertex.dynamicOffset, pixel.dynamicOffset}};
 }
 
 void VulkanDevice::WaitIdle()

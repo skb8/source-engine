@@ -12,38 +12,39 @@ namespace
 {
 struct UploadFormat
 {
-	VkFormat vulkan;
+	VkFormat linear;
+	VkFormat srgb;
 	ImageFormat source;
 };
 
-UploadFormat ChooseFormat(const VulkanDevice &device, ImageFormat source, bool srgb)
+UploadFormat ChooseFormat(const VulkanDevice &device, ImageFormat source)
 {
 	switch (source)
 	{
 	case IMAGE_FORMAT_BGRA8888:
-		return {srgb ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM, source};
+		return {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB, source};
 	case IMAGE_FORMAT_DXT1:
 	case IMAGE_FORMAT_DXT1_RUNTIME:
 		if (device.SupportsBCTextures())
-			return {srgb ? VK_FORMAT_BC1_RGB_SRGB_BLOCK : VK_FORMAT_BC1_RGB_UNORM_BLOCK, source};
+			return {VK_FORMAT_BC1_RGB_UNORM_BLOCK, VK_FORMAT_BC1_RGB_SRGB_BLOCK, source};
 		break;
 	case IMAGE_FORMAT_DXT1_ONEBITALPHA:
 		if (device.SupportsBCTextures())
-			return {srgb ? VK_FORMAT_BC1_RGBA_SRGB_BLOCK : VK_FORMAT_BC1_RGBA_UNORM_BLOCK, source};
+			return {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC1_RGBA_SRGB_BLOCK, source};
 		break;
 	case IMAGE_FORMAT_DXT3:
 		if (device.SupportsBCTextures())
-			return {srgb ? VK_FORMAT_BC2_SRGB_BLOCK : VK_FORMAT_BC2_UNORM_BLOCK, source};
+			return {VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC2_SRGB_BLOCK, source};
 		break;
 	case IMAGE_FORMAT_DXT5:
 	case IMAGE_FORMAT_DXT5_RUNTIME:
 		if (device.SupportsBCTextures())
-			return {srgb ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK, source};
+			return {VK_FORMAT_BC3_UNORM_BLOCK, VK_FORMAT_BC3_SRGB_BLOCK, source};
 		break;
 	default:
 		break;
 	}
-	return {srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM, IMAGE_FORMAT_RGBA8888};
+	return {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB, IMAGE_FORMAT_RGBA8888};
 }
 
 void TransitionTexture(VkCommandBuffer commands, VkImage image, VkImageSubresourceRange range, bool forSampling)
@@ -76,27 +77,51 @@ void TransitionTexture(VkCommandBuffer commands, VkImage image, VkImageSubresour
 }
 } // namespace
 
-VulkanTexture::~VulkanTexture()
+struct VulkanTexture::Allocation
 {
-	vkDestroySampler(device_.Device(), sampler_, nullptr);
-	vkDestroyImageView(device_.Device(), view_, nullptr);
-	if (image_)
-		vmaDestroyImage(device_.Allocator(), image_, allocation_);
-}
+	explicit Allocation(VulkanDevice &device) : device(device.Device()), allocator(device.Allocator()) {}
 
-void VulkanTexture::Upload2D(IVTFTexture &texture, int frame, bool srgb)
+	~Allocation()
+	{
+		vkDestroySampler(device, sampler, nullptr);
+		for (VkImageView view : views)
+			vkDestroyImageView(device, view, nullptr);
+		if (image)
+			vmaDestroyImage(allocator, image, memory);
+	}
+
+	VkDevice device;
+	VmaAllocator allocator;
+	VkImage image = VK_NULL_HANDLE;
+	VmaAllocation memory = VK_NULL_HANDLE;
+	std::array<VkImageView, 2> views{};
+	VkSampler sampler = VK_NULL_HANDLE;
+};
+
+VulkanTexture::~VulkanTexture() = default;
+
+VkImageView VulkanTexture::View(bool srgb) const { return allocation_ ? allocation_->views[srgb] : VK_NULL_HANDLE; }
+VkSampler VulkanTexture::Sampler() const { return allocation_ ? allocation_->sampler : VK_NULL_HANDLE; }
+std::shared_ptr<void> VulkanTexture::AllocationOwner() const { return allocation_; }
+
+void VulkanTexture::Upload2D(IVTFTexture &texture, int frame)
 {
-	if (image_)
+	if (allocation_)
 		throw std::logic_error("Vulkan texture is already initialized");
 	if (frame < 0 || frame >= texture.FrameCount() || texture.IsCubeMap() || texture.Depth() != 1 ||
 		texture.Width() <= 0 || texture.Height() <= 0 || texture.MipCount() <= 0)
 		throw std::invalid_argument("Vulkan texture upload requires a valid 2D VTF frame");
 
-	const UploadFormat format = ChooseFormat(device_, texture.Format(), srgb);
+	const UploadFormat format = ChooseFormat(device_, texture.Format());
 	const uint32_t mipCount = static_cast<uint32_t>(texture.MipCount());
-	VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+	const VkFormat viewFormats[] = {format.linear, format.srgb};
+	VkImageFormatListCreateInfo formats{VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
+	formats.viewFormatCount = static_cast<uint32_t>(std::size(viewFormats));
+	formats.pViewFormats = viewFormats;
+	VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &formats};
+	image.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
 	image.imageType = VK_IMAGE_TYPE_2D;
-	image.format = format.vulkan;
+	image.format = format.linear;
 	image.extent = {static_cast<uint32_t>(texture.Width()), static_cast<uint32_t>(texture.Height()), 1};
 	image.mipLevels = mipCount;
 	image.arrayLayers = 1;
@@ -105,7 +130,8 @@ void VulkanTexture::Upload2D(IVTFTexture &texture, int frame, bool srgb)
 	image.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 	VmaAllocationCreateInfo imageMemory{};
 	imageMemory.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-	Check(vmaCreateImage(device_.Allocator(), &image, &imageMemory, &image_, &allocation_, nullptr),
+	auto allocation = std::make_shared<Allocation>(device_);
+	Check(vmaCreateImage(device_.Allocator(), &image, &imageMemory, &allocation->image, &allocation->memory, nullptr),
 		"vmaCreateImage (VTF)");
 
 	std::vector<VkBufferImageCopy> regions;
@@ -148,18 +174,21 @@ void VulkanTexture::Upload2D(IVTFTexture &texture, int frame, bool srgb)
 	const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, mipCount, 0, 1};
 	VulkanUpload upload(device_);
 	const VkCommandBuffer commands = upload.Begin();
-	TransitionTexture(commands, image_, range, false);
-	vkCmdCopyBufferToImage(commands, staging.Buffer(), image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+	TransitionTexture(commands, allocation->image, range, false);
+	vkCmdCopyBufferToImage(commands, staging.Buffer(), allocation->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 		mipCount, regions.data());
-	TransitionTexture(commands, image_, range, true);
+	TransitionTexture(commands, allocation->image, range, true);
 	upload.SubmitAndWait();
 
 	VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-	view.image = image_;
+	view.image = allocation->image;
 	view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-	view.format = image.format;
 	view.subresourceRange = range;
-	Check(vkCreateImageView(device_.Device(), &view, nullptr, &view_), "vkCreateImageView (VTF)");
+	for (size_t i = 0; i < allocation->views.size(); ++i)
+	{
+		view.format = viewFormats[i];
+		Check(vkCreateImageView(device_.Device(), &view, nullptr, &allocation->views[i]), "vkCreateImageView (VTF)");
+	}
 
 	const int flags = texture.Flags();
 	VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -169,6 +198,7 @@ void VulkanTexture::Upload2D(IVTFTexture &texture, int frame, bool srgb)
 	sampler.addressModeV = (flags & TEXTUREFLAGS_CLAMPT) ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT;
 	sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	sampler.maxLod = static_cast<float>(mipCount - 1);
-	Check(vkCreateSampler(device_.Device(), &sampler, nullptr, &sampler_), "vkCreateSampler (VTF)");
+	Check(vkCreateSampler(device_.Device(), &sampler, nullptr, &allocation->sampler), "vkCreateSampler (VTF)");
+	allocation_ = std::move(allocation);
 }
 } // namespace sourcevk
