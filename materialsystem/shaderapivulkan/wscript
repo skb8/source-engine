@@ -111,6 +111,7 @@ def build(bld):
 			'vulkanshadermodule.cpp', 'vulkanshaderdevice.cpp', 'vulkanmaterialcommands.cpp',
 			'vulkanmaterialdescriptors.cpp', 'vulkanpipelines.cpp', 'vulkanpipelinefile.cpp', 'vulkanhardwareconfig.cpp',
 			'vulkantextureregistry.cpp',
+			'vulkanmaterialpass.cpp',
 			'vma.cpp',
 		],
 		target='shaderapivulkan',

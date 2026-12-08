@@ -1,7 +1,7 @@
 #include "vulkanshaderdevice.h"
 #include "vulkanshadow.h"
 #include "vulkanmaterialcommands.h"
-#include "vulkanpipelines.h"
+#include "vulkanmaterialpass.h"
 #include "vulkantextureregistry.h"
 
 #include <SDL.h>
@@ -23,8 +23,6 @@
 
 namespace
 {
-using sourcevk::Check;
-
 constexpr unsigned int vertexFlags = VERTEX_POSITION | VERTEX_COLOR;
 
 enum class SmokeShader { LegacyUnlit, SharedUnlit, Lightmapped };
@@ -205,33 +203,13 @@ ShaderAPITextureHandle_t UploadLightmap(sourcevk::VulkanTextureRegistry &texture
 	return handle;
 }
 
-struct ShaderHandles
-{
-	IShaderDevice &device;
-	std::array<VertexShaderHandle_t, 2> vertices{};
-	std::array<PixelShaderHandle_t, 2> pixels{};
-
-	~ShaderHandles()
-	{
-		for (auto pixel : pixels)
-			device.DestroyPixelShader(pixel);
-		for (auto vertex : vertices)
-			device.DestroyVertexShader(vertex);
-	}
-};
-
-std::string ShaderFilename(const sourcevk::ShaderSelection &selection, int dynamicCombo)
-{
-	return selection.name + "." + std::to_string(selection.staticCombo) + "." + std::to_string(dynamicCombo) + ".spv";
-}
-
 class TriangleRenderer
 {
 public:
 	TriangleRenderer(sourcevk::VulkanShaderDevice &engineDevice, IShaderDevice &apiDevice,
 		IShaderShadow &apiShadow, const std::string &shaderPath, const std::string &vtfPath, SmokeShader shader)
-		: engineDevice_(engineDevice), device_(engineDevice.Native()), apiDevice_(apiDevice),
-		  textures_(device_), shaders_{apiDevice}, pipelines_(device_)
+		: engineDevice_(engineDevice), apiDevice_(apiDevice),
+		  textures_(engineDevice.Native()), pass_(engineDevice.Native(), shaderPath)
 	{
 		const auto baseTexture = vtfPath.empty() ? UploadCheckerboard(textures_) : UploadVtf(textures_, vtfPath);
 		updateTexture_ = UploadWhite(textures_);
@@ -245,88 +223,51 @@ public:
 			shadows_[panel] = static_cast<sourcevk::VulkanShaderShadow &>(apiShadow).State();
 			materials_[panel] = MakeTriangleCommands(textured, shader, baseTexture);
 			materials_[panel].Apply(drawState_);
-			sourcevk::SpirvShaderBuffer vertex(shaderPath + ShaderFilename(shadows_[panel].vertexShader, drawState_.vertexCombo));
-			shaders_.vertices[panel] = apiDevice_.CreateVertexShader(&vertex);
-			if (!shaders_.vertices[panel])
-				throw std::runtime_error("Cannot create the Vulkan material vertex shader");
-			sourcevk::SpirvShaderBuffer pixel(shaderPath + ShaderFilename(shadows_[panel].pixelShader, drawState_.pixelCombo));
-			shaders_.pixels[panel] = apiDevice_.CreatePixelShader(&pixel);
-			if (!shaders_.pixels[panel])
-				throw std::runtime_error("Cannot create the Vulkan material pixel shader");
+			pass_.LoadShaders(shadows_[panel], drawState_);
 		}
 
 		mesh_ = apiDevice_.CreateStaticMesh(shadows_[0].vertexFormat, "Vulkan smoke");
 		BuildTriangle(*mesh_, lightmapped);
-		const VkDescriptorSetLayout descriptorLayout = device_.MaterialDescriptorLayout();
-		VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-		info.setLayoutCount = 1;
-		info.pSetLayouts = &descriptorLayout;
-		Check(vkCreatePipelineLayout(device_.Device(), &info, nullptr, &layout_), "vkCreatePipelineLayout");
 		engineDevice_.SetDrawCallback([this](sourcevk::VulkanMesh &mesh, const CPrimList *ranges, int count)
 		{
-			if (!commands_)
-				throw std::logic_error("The smoke mesh requires an active Vulkan command buffer");
-			if (mesh.Primitive() != MATERIAL_TRIANGLES)
-				throw std::logic_error("The smoke pipeline requires a Source triangle mesh");
-			mesh.Bind(commands_);
-			for (int i = 0; i < count; ++i)
-			{
-				if (mesh.HasIndices())
-					vkCmdDrawIndexed(commands_, ranges[i].m_NumIndices, 1, ranges[i].m_FirstIndex, 0, 0);
-				else
-					vkCmdDraw(commands_, ranges[i].m_NumIndices, 1, ranges[i].m_FirstIndex, 0);
-			}
+			if (!frame_)
+				throw std::logic_error("The smoke mesh requires an active Vulkan frame");
+			pass_.Draw(*frame_, mesh, ranges, count, shadows_[panel_], drawState_, textures_, VK_FRONT_FACE_CLOCKWISE);
 		});
 	}
 
 	~TriangleRenderer()
 	{
-		vkDeviceWaitIdle(device_.Device());
 		engineDevice_.SetDrawCallback({});
 		apiDevice_.DestroyStaticMesh(mesh_);
-		pipelines_.Clear();
-		vkDestroyPipelineLayout(device_.Device(), layout_, nullptr);
 	}
 
-	size_t PipelineCount() const { return pipelines_.Size(); }
+	size_t PipelineCount() const { return pass_.PipelineCount(); }
 
 	void Draw(const sourcevk::VulkanDevice::Frame &frame)
 	{
 		const VkRect2D scissor{{0, 0}, frame.extent};
 		const float halfWidth = static_cast<float>(frame.extent.width) * 0.5f;
 		vkCmdSetScissor(frame.commands, 0, 1, &scissor);
-		commands_ = frame.commands;
-		for (unsigned int panel = 0; panel < materials_.size(); ++panel)
+		frame_ = &frame;
+		for (panel_ = 0; panel_ < materials_.size(); ++panel_)
 		{
-			if (panel == 1 && !updatedTexture_)
+			if (panel_ == 1 && !updatedTexture_)
 			{
 				constexpr unsigned char whitePixel[] = {255, 255, 255, 0};
 				textures_.Get(updateTexture_).Update2D(0, {{1, 1}, {1, 1}}, IMAGE_FORMAT_BGRX8888, whitePixel);
 				updatedTexture_ = true;
 			}
-			materials_[panel].Apply(drawState_);
-			const sourcevk::GraphicsDrawState draw{
-				engineDevice_.ShaderModule(shaders_.vertices[panel]), engineDevice_.ShaderModule(shaders_.pixels[panel]),
-				mesh_->GetVertexFormat(), VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-				frame.colorFormat, frame.depthStencilFormat, VK_FRONT_FACE_CLOCKWISE
-			};
-			const VkPipeline pipeline = pipelines_.Get(layout_, draw, shadows_[panel]);
-			vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-
-			const auto textures = textures_.Resolve(drawState_, shadows_[panel]);
-			const auto descriptors = device_.PrepareMaterialDescriptors(drawState_, textures);
-			vkCmdBindDescriptorSets(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &descriptors.set,
-				static_cast<uint32_t>(descriptors.offsets.size()), descriptors.offsets.data());
-			const VkViewport viewport{panel * halfWidth, 0.0f, halfWidth, static_cast<float>(frame.extent.height), 0.0f, 1.0f};
+			materials_[panel_].Apply(drawState_);
+			const VkViewport viewport{panel_ * halfWidth, 0.0f, halfWidth, static_cast<float>(frame.extent.height), 0.0f, 1.0f};
 			vkCmdSetViewport(frame.commands, 0, 1, &viewport);
 			mesh_->Draw();
 		}
-		commands_ = VK_NULL_HANDLE;
+		frame_ = nullptr;
 	}
 
 private:
 	sourcevk::VulkanShaderDevice &engineDevice_;
-	sourcevk::VulkanDevice &device_;
 	IShaderDevice &apiDevice_;
 	std::array<sourcevk::ShadowState, 2> shadows_;
 	std::array<sourcevk::VulkanMaterialCommands, 2> materials_;
@@ -335,10 +276,9 @@ private:
 	sourcevk::VulkanTextureRegistry textures_;
 	ShaderAPITextureHandle_t updateTexture_ = INVALID_SHADERAPI_TEXTURE_HANDLE;
 	bool updatedTexture_ = false;
-	ShaderHandles shaders_;
-	sourcevk::VulkanGraphicsPipelines pipelines_;
-	VkCommandBuffer commands_ = VK_NULL_HANDLE;
-	VkPipelineLayout layout_ = VK_NULL_HANDLE;
+	const sourcevk::VulkanDevice::Frame *frame_ = nullptr;
+	size_t panel_ = 0;
+	sourcevk::VulkanMaterialPass pass_;
 };
 
 struct SdlVideo

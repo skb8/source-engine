@@ -46,6 +46,8 @@ The material descriptor layout maps vertex and pixel float register blocks to dy
 
 The material command reader validates bounded Source command streams before replay. It resolves calls and jumps and copies payloads for float registers, dynamic combo indices, and texture bindings. The smoke application builds its streams with the existing Source command builder and renders the vertex-color and unmodulated vertex formats with two cached Vulkan graphics pipelines.
 
+The Vulkan material pass consumes a shadow snapshot, dynamic material state and mesh ranges. It resolves each shader stage by its Source shader name and static and dynamic combo indices, loads the precompiled variant once, then binds the pipeline, descriptors and mesh buffers. The smoke application supplies the same mesh draw callback through `IShaderDevice`.
+
 Pass `--pipeline-cache /path/to/cache.vk` to persist driver pipeline data across launches. Load checks the vendor, device and driver cache UUID. Saving replaces the file atomically. [Khronos pipeline cache header](https://docs.vulkan.org/refpages/latest/refpages/source/VkPipelineCacheHeaderVersionOne.html) The device accepts precompiled SPIR-V and supports runtime compilation of Shader Model 6 HLSL through DXC. The current mode path supports one surface and a single sample per pixel.
 
-Launching the game still requires `IShaderAPI`, the launcher’s SDL window handoff, material pass dispatch, material render targets, and more Vulkan shader variants. The smoke application covers unskinned base-texture draws with optional vertex color and unbumped LDR lightmapping.
+Launching the game still requires `IShaderAPI` to connect the engine's material passes to the Vulkan pass, the launcher’s SDL window handoff, material render targets, and more Vulkan shader variants. The smoke application covers unskinned base-texture draws with optional vertex color and unbumped LDR lightmapping.
