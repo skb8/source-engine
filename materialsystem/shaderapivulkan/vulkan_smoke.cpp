@@ -57,18 +57,6 @@ void SetTriangleShadow(IShaderShadow &api)
 	api.EnableSRGBWrite(true);
 }
 
-struct Buffer
-{
-	VmaAllocator allocator;
-	VkBuffer handle = VK_NULL_HANDLE;
-	VmaAllocation allocation = VK_NULL_HANDLE;
-
-	explicit Buffer(VmaAllocator allocator) : allocator(allocator) {}
-	Buffer(const Buffer &) = delete;
-	Buffer &operator=(const Buffer &) = delete;
-	~Buffer() { vmaDestroyBuffer(allocator, handle, allocation); }
-};
-
 void UploadCheckerboard(sourcevk::VulkanTexture &texture, bool srgb)
 {
 	std::unique_ptr<IVTFTexture, decltype(&DestroyVTFTexture)> vtf(CreateVTFTexture(), DestroyVTFTexture);
@@ -113,29 +101,19 @@ void UploadVtf(sourcevk::VulkanTexture &texture, const std::string &path, bool s
 
 using VertexRegisters = std::array<std::array<float, 4>, 256>;
 
-void UploadVertexRegisters(Buffer &buffer)
+VertexRegisters MakeVertexRegisters(float modulation)
 {
 	VertexRegisters registers{};
 	for (unsigned int i = 0; i < 4; ++i)
 		registers[8 + i][i] = 1.0f; // cViewProj
-	registers[47] = {1, 1, 1, 1}; // cModulationColor
+	registers[47] = {1, modulation, modulation, 1}; // cModulationColor
 	registers[48] = {1, 0, 0, 0}; // cBaseTextureTransform
 	registers[49] = {0, 1, 0, 0};
 	registers[54][0] = 1.0f; // g_vVertexColor
 	for (unsigned int i = 0; i < 3; ++i)
 		registers[58 + i][i] = 1.0f; // cModel[0]
 
-	VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-	info.size = sizeof(registers);
-	info.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
-	VmaAllocationCreateInfo memory{};
-	memory.usage = VMA_MEMORY_USAGE_AUTO;
-	memory.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-	VmaAllocationInfo mapping;
-	Check(vmaCreateBuffer(buffer.allocator, &info, &memory, &buffer.handle, &buffer.allocation, &mapping),
-		"vmaCreateBuffer (vertex constants)");
-	std::memcpy(mapping.pMappedData, registers.data(), sizeof(registers));
-	Check(vmaFlushAllocation(buffer.allocator, buffer.allocation, 0, VK_WHOLE_SIZE), "vmaFlushAllocation (vertex constants)");
+	return registers;
 }
 
 struct DrawDescriptors
@@ -143,7 +121,7 @@ struct DrawDescriptors
 	VkDevice device;
 	VkDescriptorSetLayout layout = VK_NULL_HANDLE;
 	VkDescriptorPool pool = VK_NULL_HANDLE;
-	VkDescriptorSet set = VK_NULL_HANDLE;
+	std::array<std::pair<VkBuffer, VkDescriptorSet>, sourcevk::VulkanDevice::FramesInFlight> sets{};
 
 	~DrawDescriptors()
 	{
@@ -151,27 +129,42 @@ struct DrawDescriptors
 		vkDestroyDescriptorSetLayout(device, layout, nullptr);
 	}
 
-	void Initialize(const sourcevk::VulkanTexture &texture, VkBuffer vertexConstants)
+	void Initialize()
 	{
 		const VkDescriptorSetLayoutBinding bindings[] = {
 			{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
 			{1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-			{2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
+			{2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
 		};
 		VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
 		layoutInfo.bindingCount = 3;
 		layoutInfo.pBindings = bindings;
 		Check(vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &layout), "vkCreateDescriptorSetLayout");
 
+		constexpr uint32_t count = sourcevk::VulkanDevice::FramesInFlight;
 		const VkDescriptorPoolSize sizes[] = {
-			{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1}, {VK_DESCRIPTOR_TYPE_SAMPLER, 1}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
+			{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, count}, {VK_DESCRIPTOR_TYPE_SAMPLER, count},
+			{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, count},
 		};
 		VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-		poolInfo.maxSets = 1;
+		poolInfo.maxSets = count;
 		poolInfo.poolSizeCount = 3;
 		poolInfo.pPoolSizes = sizes;
 		Check(vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool), "vkCreateDescriptorPool");
 
+	}
+
+	VkDescriptorSet ForBuffer(const sourcevk::VulkanTexture &texture, VkBuffer vertexConstants)
+	{
+		auto slot = std::find_if(sets.begin(), sets.end(), [vertexConstants](const auto &entry)
+			{ return entry.first == vertexConstants; });
+		if (slot != sets.end())
+			return slot->second;
+		slot = std::find_if(sets.begin(), sets.end(), [](const auto &entry) { return !entry.first; });
+		if (slot == sets.end())
+			throw std::logic_error("The smoke draw exceeded one uniform page per frame slot");
+
+		VkDescriptorSet set = VK_NULL_HANDLE;
 		VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
 		alloc.descriptorPool = pool;
 		alloc.descriptorSetCount = 1;
@@ -184,9 +177,11 @@ struct DrawDescriptors
 		const VkWriteDescriptorSet writes[] = {
 			{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &image, nullptr, nullptr},
 			{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER, &sampler, nullptr, nullptr},
-			{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &constants, nullptr},
+			{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, nullptr, &constants, nullptr},
 		};
 		vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
+		*slot = {vertexConstants, set};
+		return set;
 	}
 };
 
@@ -214,7 +209,7 @@ public:
 	TriangleRenderer(sourcevk::VulkanShaderDevice &engineDevice, IShaderDevice &apiDevice,
 		IShaderShadow &apiShadow, const std::string &shaderPath, const std::string &vtfPath)
 		: engineDevice_(engineDevice), device_(engineDevice.Native()), apiDevice_(apiDevice),
-		  texture_(device_), vertexConstants_(device_.Allocator()), binding_{device_.Device()}, shaders_{apiDevice}
+		  texture_(device_), binding_{device_.Device()}, shaders_{apiDevice}
 	{
 		SetTriangleShadow(apiShadow);
 		shadow_ = static_cast<sourcevk::VulkanShaderShadow &>(apiShadow).State();
@@ -232,8 +227,7 @@ public:
 			UploadCheckerboard(texture_, srgb);
 		else
 			UploadVtf(texture_, vtfPath, srgb);
-		UploadVertexRegisters(vertexConstants_);
-		binding_.Initialize(texture_, vertexConstants_.handle);
+		binding_.Initialize();
 		VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
 		info.setLayoutCount = 1;
 		info.pSetLayouts = &binding_.layout;
@@ -269,15 +263,22 @@ public:
 		if (colorFormat_ != frame.colorFormat)
 			CreatePipeline(frame.colorFormat, frame.depthStencilFormat);
 
-		const VkViewport viewport{0.0f, 0.0f, static_cast<float>(frame.extent.width),
-			static_cast<float>(frame.extent.height), 0.0f, 1.0f};
 		const VkRect2D scissor{{0, 0}, frame.extent};
+		const float halfWidth = static_cast<float>(frame.extent.width) * 0.5f;
 		vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
-		vkCmdBindDescriptorSets(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &binding_.set, 0, nullptr);
-		vkCmdSetViewport(frame.commands, 0, 1, &viewport);
 		vkCmdSetScissor(frame.commands, 0, 1, &scissor);
 		commands_ = frame.commands;
-		mesh_->Draw();
+		for (unsigned int panel = 0; panel < 2; ++panel)
+		{
+			const auto registers = MakeVertexRegisters(panel == 0 ? 1.0f : 0.65f);
+			const auto uniforms = device_.UploadUniforms(registers.data(), sizeof(registers));
+			const VkDescriptorSet set = binding_.ForBuffer(texture_, uniforms.buffer);
+			vkCmdBindDescriptorSets(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set,
+				1, &uniforms.dynamicOffset);
+			const VkViewport viewport{panel * halfWidth, 0.0f, halfWidth, static_cast<float>(frame.extent.height), 0.0f, 1.0f};
+			vkCmdSetViewport(frame.commands, 0, 1, &viewport);
+			mesh_->Draw();
+		}
 		commands_ = VK_NULL_HANDLE;
 	}
 
@@ -345,7 +346,6 @@ private:
 	sourcevk::ShadowState shadow_;
 	IMesh *mesh_ = nullptr;
 	sourcevk::VulkanTexture texture_;
-	Buffer vertexConstants_;
 	DrawDescriptors binding_;
 	ShaderHandles shaders_;
 	VkCommandBuffer commands_ = VK_NULL_HANDLE;

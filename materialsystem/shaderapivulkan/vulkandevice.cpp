@@ -229,6 +229,7 @@ VulkanDevice::~VulkanDevice()
 		for (FrameSlot &slot : slots_)
 		{
 			slot.resources.clear();
+			slot.uniforms.reset();
 			vkDestroySemaphore(device_, slot.imageAvailable, nullptr);
 			vkDestroyCommandPool(device_, slot.pool, nullptr);
 		}
@@ -490,6 +491,8 @@ void VulkanDevice::CreateFrameSlots()
 	VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &timelineInfo};
 	Check(vkCreateSemaphore(device_, &semaphoreInfo, nullptr, &timeline_), "vkCreateSemaphore (timeline)");
 
+	VkPhysicalDeviceProperties properties;
+	vkGetPhysicalDeviceProperties(physicalDevice_, &properties);
 	for (FrameSlot &slot : slots_)
 	{
 		VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -501,6 +504,7 @@ void VulkanDevice::CreateFrameSlots()
 		allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 		allocation.commandBufferCount = 1;
 		Check(vkAllocateCommandBuffers(device_, &allocation, &slot.commands), "vkAllocateCommandBuffers");
+		slot.uniforms = std::make_unique<FrameUniforms>(allocator_, properties.limits);
 		slot.imageAvailable = CreateBinarySemaphore(device_);
 	}
 }
@@ -721,6 +725,7 @@ bool VulkanDevice::BeginFrame(VkExtent2D drawableExtent, const VkClearColorValue
 	}
 
 	slot.resources.clear();
+	slot.uniforms->Reset();
 
 	const VkResult acquire = vkAcquireNextImageKHR(device_, swapchain_, 16'000'000, slot.imageAvailable,
 		VK_NULL_HANDLE, &imageIndex_);
@@ -821,6 +826,7 @@ void VulkanDevice::Present()
 	submit.pCommandBufferInfos = &commands;
 	submit.signalSemaphoreInfoCount = 2;
 	submit.pSignalSemaphoreInfos = signal;
+	slot.uniforms->Flush();
 	Check(vkQueueSubmit2(graphicsQueue_, 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit2");
 	slot.lastSubmission = ++lastSubmission_;
 	slotIndex_ = (slotIndex_ + 1) % slots_.size();
@@ -879,6 +885,13 @@ void VulkanDevice::Retain(std::shared_ptr<void> resource)
 	if (!frameOpen_)
 		throw std::logic_error("Resource retention requires an open Vulkan frame");
 	slots_[slotIndex_].resources.push_back(std::move(resource));
+}
+
+UniformSlice VulkanDevice::UploadUniforms(const void *data, size_t size)
+{
+	if (!frameOpen_)
+		throw std::logic_error("Uniform uploads require an open Vulkan frame");
+	return slots_[slotIndex_].uniforms->Upload(data, size);
 }
 
 void VulkanDevice::WaitIdle()

@@ -66,7 +66,7 @@ def build(bld):
 	bld.shlib(
 		source=[
 			'vulkandevice.cpp', 'vulkanshadow.cpp', 'vulkanvertex.cpp',
-			'vulkantexture.cpp', 'vulkanupload.cpp', 'vulkangeometry.cpp',
+			'vulkantexture.cpp', 'vulkanupload.cpp', 'vulkanuniforms.cpp', 'vulkangeometry.cpp',
 			'vulkanshadermodule.cpp', 'vulkanshaderdevice.cpp', 'vma.cpp',
 		],
 		target='shaderapivulkan',

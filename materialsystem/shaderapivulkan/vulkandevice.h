@@ -1,7 +1,7 @@
 #ifndef SOURCE_SHADERAPIVULKAN_VULKANDEVICE_H
 #define SOURCE_SHADERAPIVULKAN_VULKANDEVICE_H
 
-#include <vk_mem_alloc.h>
+#include "vulkanuniforms.h"
 
 #include <array>
 #include <atomic>
@@ -28,6 +28,8 @@ std::vector<VulkanAdapter> EnumerateAdapters();
 class VulkanDevice
 {
 public:
+	static constexpr size_t FramesInFlight = 2;
+
 	struct Frame
 	{
 		VkCommandBuffer commands;
@@ -51,6 +53,7 @@ public:
 	void Present();
 	void WaitIdle();
 	void Retain(std::shared_ptr<void> resource);
+	UniformSlice UploadUniforms(const void *data, size_t size);
 
 	bool FrameOpen() const { return frameOpen_; }
 	uint64_t FrameSubmissionValue() const { return lastSubmission_ + 1; }
@@ -79,6 +82,7 @@ private:
 		VkSemaphore imageAvailable = VK_NULL_HANDLE;
 		uint64_t lastSubmission = 0;
 		DepthStencil depthStencil;
+		std::unique_ptr<FrameUniforms> uniforms;
 		std::vector<std::shared_ptr<void>> resources;
 	};
 
@@ -117,7 +121,7 @@ private:
 	VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
 	VkSemaphore timeline_ = VK_NULL_HANDLE;
 	uint64_t lastSubmission_ = 0;
-	std::array<FrameSlot, 2> slots_;
+	std::array<FrameSlot, FramesInFlight> slots_;
 	size_t slotIndex_ = 0;
 	uint32_t imageIndex_ = 0;
 	bool frameOpen_ = false;
